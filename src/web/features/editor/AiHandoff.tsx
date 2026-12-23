@@ -10,12 +10,13 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CHAT_PRESETS, customChatUrl } from '../../../contracts/ai-chat.js';
 import { type AnswerChoice, MAX_PATCH_OPERATIONS } from '../../../core/patch.js';
+import { PROMPT_DELIVERY_MODES } from '../../../core/prompt.js';
 import { Icon } from '../../Icons.js';
 import { AnswerDetails, AnswerMarkdown } from './AnswerDetails.js';
 import type { EditorController } from './controller.js';
 import { EditorTool } from './EditorTool.js';
 import { ManualCopy, PromptText } from './ManualCopy.js';
-import { type ChatPreference, readChat, saveChat } from './preferences.js';
+import { type ChatPreference, saveChat } from './preferences.js';
 import { WorkflowStep } from './WorkflowStep.js';
 import './ai-handoff.css';
 
@@ -34,9 +35,16 @@ function chatName(url?: string | null) {
   const preset = CHAT_PRESETS.find((item) => item.url === url);
   return preset?.id === 'copilot' ? 'Copilot' : (preset?.label ?? new URL(url).hostname);
 }
-export function AiHandoff({ controller }: { controller: EditorController }) {
+export function AiHandoff({
+  controller,
+  chat,
+  onChatChange,
+}: {
+  controller: EditorController;
+  chat: ChatPreference;
+  onChatChange: (next: ChatPreference) => void;
+}) {
   const { t, i18n } = useTranslation();
-  const [chat, setChat] = useState(readChat);
   const [sampleMenu, setSampleMenu] = useState<'preview' | 'open' | null>(null);
   const [manual, setManual] = useState(false);
   const request = useRef<HTMLTextAreaElement>(null);
@@ -65,6 +73,7 @@ export function AiHandoff({ controller }: { controller: EditorController }) {
   const copyError = controller.error === 'CHAT_URL_INVALID';
 
   const failedPaste = controller.error === 'CLIPBOARD_FAILED' && !failedCopy;
+  const attachment = controller.activeAttachment;
   const reply = useRef<HTMLTextAreaElement>(null);
   function generate(normal = false) {
     setManual(false);
@@ -72,6 +81,7 @@ export function AiHandoff({ controller }: { controller: EditorController }) {
       language: i18n.language,
       normal,
       url,
+      delivery: chat.delivery,
       describeIssue: (issue) => t(`assist.${issue.code}`, { subject: issue.subject }),
       supplement: reply.current?.value,
     });
@@ -212,7 +222,7 @@ export function AiHandoff({ controller }: { controller: EditorController }) {
                 />
               </>
             )}
-            <ChatSettings chat={chat} onChange={setChat} busy={controller.busy} />
+            <ChatSettings chat={chat} onChange={onChatChange} busy={controller.busy} />
           </>
         }
       >
@@ -225,6 +235,21 @@ export function AiHandoff({ controller }: { controller: EditorController }) {
         >
           {t('editor.copy')}
         </Button>
+        {attachment && (
+          <div className="handoff-attachment" role="status">
+            <p>{t('handoff.attachNotice')}</p>
+            <code>{attachment.filename}</code>
+            <Button
+              size="small"
+              appearance="secondary"
+              icon={<Icon name="download" />}
+              disabled={controller.busy}
+              onClick={() => controller.downloadAttachment()}
+            >
+              {t('handoff.redownload')}
+            </Button>
+          </div>
+        )}
         {!chat.saved && <p role="status">{t('editor.preferenceWarning')}</p>}
         {copyError && <p role="alert">{t('error.CHAT_URL_INVALID')}</p>}
         {prompt?.openUrl && <ManualCopy controller={controller} />}
@@ -520,7 +545,7 @@ function ChatSettings({
             onChange={(e) => {
               const id = e.target.value;
               setCustom(id === 'custom');
-              if (id !== 'custom') onChange(saveChat(id, chat.custom));
+              if (id !== 'custom') onChange(saveChat(id, chat.custom, chat.delivery));
             }}
           >
             {CHAT_PRESETS.map((item) => (
@@ -537,7 +562,7 @@ function ChatSettings({
             onSubmit={(e) => {
               e.preventDefault();
               if (!valid || busy) return;
-              onChange(saveChat('custom', draft.trim()));
+              onChange(saveChat('custom', draft.trim(), chat.delivery));
               setOpen(false);
             }}
           >
@@ -563,6 +588,22 @@ function ChatSettings({
             {invalid && <small role="alert">{t('error.CHAT_URL_INVALID')}</small>}
           </form>
         )}
+        <div className="chat-target">
+          <Icon name="code" />
+          <select
+            aria-label={t('handoff.delivery')}
+            value={chat.delivery}
+            disabled={busy}
+            onChange={(e) => {
+              const delivery = PROMPT_DELIVERY_MODES.find((mode) => mode === e.target.value);
+              if (delivery) onChange(saveChat(chat.id, chat.custom, delivery));
+            }}
+          >
+            <option value="auto">{t('handoff.deliveryAuto')}</option>
+            <option value="inline">{t('handoff.deliveryInline')}</option>
+            <option value="attachment">{t('handoff.deliveryAttachment')}</option>
+          </select>
+        </div>
       </PopoverSurface>
     </Popover>
   );

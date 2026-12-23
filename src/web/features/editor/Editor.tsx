@@ -20,9 +20,9 @@ import { EditorController } from './controller.js';
 import { EditorSettings } from './EditorSettings.js';
 import { EditorTool } from './EditorTool.js';
 import { Graph } from './Graph.js';
-import { JsonExport } from './JsonExport.js';
+import { downloadTextFile, JsonExport } from './JsonExport.js';
 import { PatchReview } from './PatchReview.js';
-import { readDisplay, saveDisplay } from './preferences.js';
+import { readChat, readDisplay, saveDisplay } from './preferences.js';
 import { Recurrence } from './Recurrence.js';
 import type { monaco } from './runtime.js';
 import { UploadSection } from './UploadSection.js';
@@ -45,6 +45,7 @@ export function Editor({ account }: { account: Account }) {
   const [failure, setFailure] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [display, setDisplay] = useState(readDisplay);
+  const [chat, setChat] = useState(readChat);
   const [wideView, setWideView] = useState(() => window.matchMedia('(min-width: 900px)').matches);
   const [environment, setEnvironment] = useState<{ name: string; type: string } | undefined>();
   const findRequest = useRef(0);
@@ -141,6 +142,7 @@ export function Editor({ account }: { account: Account }) {
             open: (url) => {
               window.open(url, '_blank', 'noopener,noreferrer');
             },
+            download: (filename, text) => downloadTextFile(filename, text),
             upload: (id, text) => api.upload(owner, id, text),
             reconcile: (id, acknowledgeUnchanged) => api.reconcile(owner, id, acknowledgeUnchanged),
           },
@@ -372,6 +374,7 @@ export function Editor({ account }: { account: Account }) {
       portalUrl={portalUrl}
       controller={controller}
       connected={connected}
+      delivery={chat.delivery}
       onCompareEdits={() => {
         applyViewOptions(true);
         view.current?.getModifiedEditor().focus();
@@ -502,7 +505,12 @@ export function Editor({ account }: { account: Account }) {
             )}
             {!controller.valid && <p role="alert">{t('error.PATCH_RESULT_INVALID')}</p>}
             {controller.document.capability !== 'draft' && (
-              <AiHandoff key={controller.document.sessionId} controller={controller} />
+              <AiHandoff
+                key={controller.document.sessionId}
+                controller={controller}
+                chat={chat}
+                onChatChange={setChat}
+              />
             )}
             <PatchReview
               changes={controller.review?.changes ?? null}

@@ -1,9 +1,16 @@
 import { z } from 'zod';
 import { CHAT_PRESETS } from '../../../contracts/ai-chat.js';
-export type ChatPreference = { id: string; custom: string; saved: boolean };
+import { PROMPT_DELIVERY_MODES, type PromptDeliveryMode } from '../../../core/prompt.js';
+
+export type ChatPreference = {
+  id: string;
+  custom: string;
+  delivery: PromptDeliveryMode;
+  saved: boolean;
+};
 const key = 'flowslate:chat';
 export function readChat(): ChatPreference {
-  const fallback = { id: 'copilot', custom: '', saved: true };
+  const fallback: ChatPreference = { id: 'copilot', custom: '', delivery: 'auto', saved: true };
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
@@ -12,22 +19,33 @@ export function readChat(): ChatPreference {
       !value ||
       typeof value !== 'object' ||
       !('id' in value) ||
+      typeof value.id !== 'string' ||
       !('custom' in value) ||
       typeof value.custom !== 'string' ||
       !(value.id === 'custom' || CHAT_PRESETS.some((item) => item.id === value.id))
     )
       return { ...fallback, saved: false };
-    return { id: value.id as string, custom: value.custom, saved: true };
+    let delivery: PromptDeliveryMode = 'auto';
+    if ('delivery' in value && value.delivery !== undefined) {
+      const matched = PROMPT_DELIVERY_MODES.find((mode) => mode === value.delivery);
+      if (!matched) return { ...fallback, saved: false };
+      delivery = matched;
+    }
+    return { id: value.id, custom: value.custom, delivery, saved: true };
   } catch {
     return { ...fallback, saved: false };
   }
 }
-export function saveChat(id: string, custom: string): ChatPreference {
+export function saveChat(
+  id: string,
+  custom: string,
+  delivery: PromptDeliveryMode = 'auto',
+): ChatPreference {
   try {
-    localStorage.setItem(key, JSON.stringify({ id, custom }));
-    return { id, custom, saved: true };
+    localStorage.setItem(key, JSON.stringify({ id, custom, delivery }));
+    return { id, custom, delivery, saved: true };
   } catch {
-    return { id, custom, saved: false };
+    return { id, custom, delivery, saved: false };
   }
 }
 

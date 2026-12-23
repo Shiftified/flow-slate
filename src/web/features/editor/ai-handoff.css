@@ -12,6 +12,32 @@
   min-height: 36px;
   border-radius: var(--radius-control);
 }
+.handoff-attachment {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.handoff-attachment code {
+  color: var(--accent-strong);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.handoff-attachment .fui-Button {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-block: 5px;
+  white-space: normal;
+}
 .workflow-step,
 .workflow-popover.fui-PopoverSurface {
   display: grid;

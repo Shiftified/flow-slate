@@ -2803,3 +2803,227 @@ test('a restarted server cannot accept the old edit and Modified remains exporta
   expect(attempts).toBe(1);
   expect(f.writes).toEqual([]);
 });
+
+test('long definitions switch to .txt attachments automatically and honor manual delivery modes across reloads and recovery', async ({
+  page,
+}) => {
+  const flowTitle = 'Approval_Notification_Long_Workflow_Name';
+  const largeDefinition = {
+    ...initial,
+    actions: Object.fromEntries(
+      Array.from({ length: 120 }, (_, i) => [
+        `Action_${String(i + 1).padStart(3, '0')}`,
+        {
+          type: 'Compose',
+          inputs: `payload-${i}-${'x'.repeat(110)}`,
+        },
+      ]),
+    ),
+  };
+  const largeText = JSON.stringify(largeDefinition, null, 2);
+  const largeCompact = JSON.stringify(largeDefinition);
+  const largeHash = createHash('sha256').update(largeCompact).digest('hex');
+  const expectedLargeFilename = `FlowSlate-${flowTitle}-${largeHash.slice(0, 8)}.txt`;
+
+  const downloads: string[] = [];
+  page.on('download', (download) => {
+    downloads.push(download.suggestedFilename());
+  });
+
+  const f = await fixture(page, 'writable', false, largeText, {
+    name: flowTitle,
+    rejection: { kind: 'definition', code: 'InvalidTemplate', action: 'Before' },
+  });
+
+  await expect(step(page, 2).locator('.handoff-attachment')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('flowslate:chat'))).toBeNull();
+
+  const request = step(page, 1).getByRole('textbox', { name: '変更したい内容を入力' });
+  const copy = step(page, 2).getByRole('button', { name: 'コピーしてチャットを開く' });
+  await request.fill('長いフロー定義の名前を整理してください');
+
+  const autoDownloadPromise = page.waitForEvent('download');
+  await copy.click();
+  const autoDownload = await autoDownloadPromise;
+  expect(autoDownload.suggestedFilename()).toBe(expectedLargeFilename);
+  expect(await readFile((await autoDownload.path()) as string, 'utf8')).toBe(largeText);
+  expect(downloads).toEqual([expectedLargeFilename]);
+
+  await expect.poll(() => page.evaluate(() => window.testEditor.opened)).toHaveLength(1);
+  const autoPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(autoPrompt).not.toContain('payload-0-');
+  expect(autoPrompt).not.toContain(largeCompact);
+  expect(autoPrompt).toContain(expectedLargeFilename);
+  expect(autoPrompt).toContain('Missing-attachment exception:');
+
+  const attachmentNotice = step(page, 2).locator('.handoff-attachment');
+  await expect(attachmentNotice).toBeVisible();
+  await expect(attachmentNotice).toContainText(
+    '保存された .txt ファイルをチャットに添付してから貼り付けてください。',
+  );
+  await expect(attachmentNotice.locator('code')).toHaveText(expectedLargeFilename);
+  const redownload = attachmentNotice.getByRole('button', {
+    name: '.txt を再ダウンロード',
+    exact: true,
+  });
+  await expect(redownload).toBeEnabled();
+
+  const desktopAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(desktopAxe.violations).toEqual([]);
+  await page.screenshot({
+    animations: 'disabled',
+    path: 'test-results/workflow-attachment-ja.png',
+  });
+
+  await page.evaluate(() => {
+    window.testEditor.prompt = '';
+  });
+  await step(page, 2).getByRole('button', { name: '依頼をもう一度コピー', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testEditor.prompt)).toBe(autoPrompt);
+  expect(downloads).toHaveLength(1);
+
+  const redownloadPromise = page.waitForEvent('download');
+  await redownload.click();
+  const redownloaded = await redownloadPromise;
+  expect(redownloaded.suggestedFilename()).toBe(expectedLargeFilename);
+  expect(await readFile((await redownloaded.path()) as string, 'utf8')).toBe(largeText);
+  expect(downloads).toHaveLength(2);
+
+  const chatSettings = step(page, 2).getByRole('button', { name: 'チャット設定', exact: true });
+  await chatSettings.click();
+  const deliverySelect = page.getByRole('combobox', { name: 'フロー定義の渡し方', exact: true });
+  await expect(deliverySelect).toHaveValue('auto');
+  await expect(page.locator('.workflow-popover')).toHaveCSS('opacity', '1');
+  const popoverAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(popoverAxe.violations).toEqual([]);
+  await page.screenshot({
+    animations: 'disabled',
+    path: 'test-results/workflow-chat-settings-delivery-ja.png',
+  });
+
+  await deliverySelect.selectOption({ label: 'JSON：常にプロンプトへ含める' });
+  await expect(deliverySelect).toHaveValue('inline');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: flowTitle })).toBeVisible();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+
+  await step(page, 2).getByRole('button', { name: 'チャット設定', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'フロー定義の渡し方', exact: true })).toHaveValue(
+    'inline',
+  );
+  await page.keyboard.press('Escape');
+
+  await step(page, 1)
+    .getByRole('textbox', { name: '変更したい内容を入力' })
+    .fill('インラインで送信してください');
+  await step(page, 2).getByRole('button', { name: 'コピーしてチャットを開く' }).click();
+  await expect.poll(() => page.evaluate(() => window.testEditor.opened)).toHaveLength(1);
+  const inlinePrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(inlinePrompt).toContain(largeCompact);
+  expect(inlinePrompt).not.toContain('Missing-attachment exception:');
+  await expect(step(page, 2).locator('.handoff-attachment')).toHaveCount(0);
+  expect(downloads).toHaveLength(2);
+
+  await page.evaluate(() => {
+    localStorage.setItem('flowslate:chat', JSON.stringify({ id: 'copilot', custom: '' }));
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: flowTitle })).toBeVisible();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('flowslate:chat'))).toBe(
+    '{"id":"copilot","custom":""}',
+  );
+  await expect(
+    step(page, 2).getByText('チャット設定を保存できません。この画面を開いている間だけ有効です。'),
+  ).toHaveCount(0);
+
+  await step(page, 2).getByRole('button', { name: 'チャット設定', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'フロー定義の渡し方', exact: true })).toHaveValue(
+    'auto',
+  );
+  await page
+    .getByRole('combobox', { name: 'フロー定義の渡し方', exact: true })
+    .selectOption({ label: 'JSON：常に .txt ファイルで添付' });
+  await page.keyboard.press('Escape');
+
+  const smallEdited = {
+    ...initial,
+    actions: { Before: { type: 'Compose', inputs: 'small-edited-payload' } },
+  };
+  const smallEditedText = JSON.stringify(smallEdited, null, 2);
+  const smallEditedCompact = JSON.stringify(smallEdited);
+  const smallEditedHash = createHash('sha256').update(smallEditedCompact).digest('hex');
+  const expectedSmallFilename = `FlowSlate-${flowTitle}-${smallEditedHash.slice(0, 8)}.txt`;
+
+  await edit(page, smallEditedText);
+  await page.getByRole('button', { name: '変更をアップロード', exact: true }).click();
+  const confirmDialog = page.getByRole('dialog', { name: flowTitle, exact: true });
+  await expect(confirmDialog).toContainText('Production');
+  await confirmDialog.getByRole('button', { name: 'アップロード', exact: true }).click();
+
+  const fixButton = step(page, 5).getByRole('button', { name: '修正依頼をコピー', exact: true });
+  await expect(fixButton).toBeEnabled();
+  const fixDownloadPromise = page.waitForEvent('download');
+  await fixButton.click();
+  const fixDownload = await fixDownloadPromise;
+  expect(fixDownload.suggestedFilename()).toBe(expectedSmallFilename);
+  expect(await readFile((await fixDownload.path()) as string, 'utf8')).toBe(smallEditedText);
+  expect(downloads).toHaveLength(3);
+
+  const fixPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(fixPrompt).toContain('InvalidTemplate');
+  expect(fixPrompt).toContain(expectedSmallFilename);
+  expect(fixPrompt).toContain('Missing-attachment exception:');
+  expect(fixPrompt).not.toContain('small-edited-payload');
+
+  await page.evaluate(() => {
+    window.testEditor.prompt = '';
+  });
+  await step(page, 5).getByRole('button', { name: 'もう一度コピー', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testEditor.prompt)).toBe(fixPrompt);
+  expect(downloads).toHaveLength(3);
+
+  const designerDownloadPromise = page.waitForEvent('download');
+  await step(page, 5).getByRole('button', { name: 'Designer での手順を依頼', exact: true }).click();
+  const designerDownload = await designerDownloadPromise;
+  expect(designerDownload.suggestedFilename()).toBe(expectedSmallFilename);
+  expect(await readFile((await designerDownload.path()) as string, 'utf8')).toBe(smallEditedText);
+  expect(downloads).toHaveLength(4);
+
+  const designerPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(designerPrompt).toContain('CURRENT_EDITED_DEFINITION_JSON');
+  expect(designerPrompt).toContain(expectedSmallFilename);
+  expect(designerPrompt).not.toContain('small-edited-payload');
+  expect(designerPrompt).not.toContain('OUTPUT CONTRACT');
+
+  await page.evaluate(() => {
+    window.testEditor.prompt = '';
+  });
+  await step(page, 5).getByRole('button', { name: 'もう一度コピー', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testEditor.prompt)).toBe(designerPrompt);
+  expect(downloads).toHaveLength(4);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrowAttachment = step(page, 2).locator('.handoff-attachment');
+  await narrowAttachment.scrollIntoViewIfNeeded();
+  await expect(narrowAttachment).toBeVisible();
+  await expect(narrowAttachment.locator('code')).toHaveText(expectedSmallFilename);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  const narrowAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(narrowAxe.violations).toEqual([]);
+  await page.screenshot({
+    animations: 'disabled',
+    path: 'test-results/workflow-attachment-narrow-ja.png',
+    fullPage: true,
+  });
+
+  expect(f.external).toEqual([]);
+});

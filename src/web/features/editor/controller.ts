@@ -13,7 +13,12 @@ import {
   parseAnswer,
 } from '../../../core/patch.js';
 import { type PatchReviewChange, reviewPatchChanges } from '../../../core/patch-review.js';
-import { buildPrompt, type PromptFollowUp } from '../../../core/prompt.js';
+import {
+  buildPrompt,
+  type PromptAttachment,
+  type PromptDeliveryMode,
+  type PromptFollowUp,
+} from '../../../core/prompt.js';
 import { planRecurrence, type RecurrenceForm } from '../../../core/recurrence.js';
 import { ApiFailure } from '../../api/client.js';
 
@@ -33,6 +38,7 @@ type Dependencies = {
   copy: (text: string) => Promise<void>;
   paste: () => Promise<string>;
   open: (url: string) => void;
+  download: (filename: string, text: string) => void;
   upload: (id: string, text: string) => Promise<UploadResult>;
   reconcile: (id: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
 };
@@ -43,6 +49,8 @@ type Prompt = {
   text: string;
   openUrl: string | null;
   copied: boolean;
+  attachment: PromptAttachment | null;
+  downloaded: boolean;
   recovery?: Recovery;
 };
 type GenerateOptions = {
@@ -52,6 +60,7 @@ type GenerateOptions = {
   url?: string | null;
   supplement?: string | undefined;
   recovery?: Recovery;
+  delivery?: PromptDeliveryMode;
 };
 type Workflow = {
   current: 1 | 2 | 3 | 4 | 5 | null;
@@ -88,6 +97,12 @@ export class EditorController {
   uploadError: TransportError | null = null;
   rejection: UploadRejection | null = null;
   private awaitingUploadRepair = false;
+  private lastAttachment: { attachment: PromptAttachment; version: number } | null = null;
+  get activeAttachment(): PromptAttachment | null {
+    return this.alive && this.lastAttachment?.version === this.modified.getVersionId()
+      ? this.lastAttachment.attachment
+      : null;
+  }
   private appliedRequest: ({ request: string; answer: string } & Explanation) | null = null;
   get designerExplanation() {
     return this.handoff.kind === 'prompt' && this.handoff.recovery === 'designer'
@@ -135,6 +150,7 @@ export class EditorController {
       this.appliedLocations = [];
       this.appliedRequest = null;
       this.sentPrompt = null;
+      this.lastAttachment = null;
       this.restoreDraft();
       this.rejection = null;
       if (['verified', 'unchanged', 'failed'].includes(this.uploadState)) {
@@ -281,6 +297,7 @@ export class EditorController {
       this.request = '';
     this.restoreDraft();
     this.sentPrompt = null;
+    this.lastAttachment = null;
     this.clearHandoff();
     this.answer = '';
     this.changed();
@@ -314,6 +331,7 @@ export class EditorController {
     supplement = '',
     recovery,
     normal = false,
+    delivery,
   }: GenerateOptions) {
     const state = this.handoff;
     const request = this.request;
@@ -349,7 +367,7 @@ export class EditorController {
       this.check(snapshot);
       if (this.request !== request || this.handoff !== state)
         throw new EditorError('STALE_OPERATION');
-      const { text } = buildPrompt({
+      const { text, attachment } = buildPrompt({
         flowName: this.document.name,
         language,
         definition: parsed.definition,
@@ -362,17 +380,23 @@ export class EditorController {
           message: describeIssue(issue),
         })),
         ...(followUp ? { followUp } : {}),
+        ...(delivery ? { delivery } : {}),
       });
       if (recovery && request && request !== promptRequest) this.suspendedRequest ??= request;
       this.request = promptRequest;
       if (recovery || openChat) this.awaitingUploadRepair = false;
       if (openChat || (request !== promptRequest && recovery)) this.sentPrompt = null;
       if (!openChat) this.answer = '';
+      this.lastAttachment = attachment
+        ? { attachment, version: this.modified.getVersionId() }
+        : null;
       this.handoff = {
         kind: 'prompt',
         text,
         openUrl: openChat ? url : null,
         copied: false,
+        attachment,
+        downloaded: false,
         ...(recovery ? { recovery } : {}),
       };
       await this.copyPrompt(this.handoff);
@@ -391,6 +415,10 @@ export class EditorController {
   }
   private finishCopy(prompt: Prompt) {
     prompt.copied = true;
+    if (prompt.attachment && !prompt.downloaded) {
+      prompt.downloaded = true;
+      this.deps.download(prompt.attachment.filename, prompt.attachment.text);
+    }
     if (prompt.recovery === 'upload') this.awaitingUploadRepair = true;
     if (!prompt.openUrl) return;
     this.sentPrompt = {
@@ -400,6 +428,13 @@ export class EditorController {
       recopyFailed: false,
     };
     this.deps.open(prompt.openUrl);
+  }
+  downloadAttachment() {
+    const attachment = this.activeAttachment;
+    if (!attachment || !this.alive || this.busy) return;
+    if (this.handoff.kind === 'prompt' && this.handoff.attachment === attachment)
+      this.handoff.downloaded = true;
+    this.deps.download(attachment.filename, attachment.text);
   }
   async recopyRequest() {
     const prompt = this.sentPrompt;
@@ -672,6 +707,7 @@ export class EditorController {
   }
   dispose() {
     this.alive = false;
+    this.lastAttachment = null;
     this.clearHandoff();
     this.subscription.dispose();
   }

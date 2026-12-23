@@ -3,6 +3,7 @@ import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState
 import { useTranslation } from 'react-i18next';
 import type { UploadRejection } from '../../../contracts/editor.js';
 import { HTTP_LIMITS } from '../../../contracts/protocol.js';
+import type { PromptDeliveryMode } from '../../../core/prompt.js';
 import { Icon } from '../../Icons.js';
 import type { EditorController } from './controller.js';
 import { EditorTool } from './EditorTool.js';
@@ -52,6 +53,7 @@ function reasonKey(reason: UploadRejection) {
 export function UploadSection({
   controller,
   connected,
+  delivery,
   recoveryActions,
   onCompareEdits,
   environmentName,
@@ -59,6 +61,7 @@ export function UploadSection({
 }: {
   controller: EditorController;
   connected: boolean;
+  delivery: PromptDeliveryMode;
   recoveryActions: ReactNode;
   onCompareEdits: () => void;
   environmentName: string;
@@ -119,6 +122,7 @@ export function UploadSection({
     void controller.generate({
       language: i18n.language,
       recovery,
+      delivery,
       describeIssue: (issue) => t(`assist.${issue.code}`, { subject: issue.subject }),
     });
   }

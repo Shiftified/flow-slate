@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { flowFileStem } from '../../../core/prompt.js';
 import type { EditorController } from './controller.js';
 import { EditorTool } from './EditorTool.js';
 import './json-export.css';
 
-function download(text: string, filename: string) {
-  const href = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+export function downloadTextFile(
+  filename: string,
+  text: string,
+  type = 'text/plain;charset=utf-8',
+) {
+  const href = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement('a');
   link.href = href;
   link.download = filename;
@@ -38,13 +43,7 @@ export function JsonExport({ controller }: { controller: EditorController | null
     element.addEventListener('click', closeBackdrop);
     return () => element.removeEventListener('click', closeBackdrop);
   }, []);
-  const name = Array.from(
-    (controller?.document.name ?? '').replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').trim(),
-  )
-    .slice(0, 60)
-    .join('')
-    .replace(/[. ]+$/, '');
-  const filename = `FlowSlate-${name || 'flow'}.json`;
+  const filename = `FlowSlate-${flowFileStem(controller?.document.name ?? '')}.json`;
 
   function open() {
     if (!controller) return;
@@ -80,7 +79,12 @@ export function JsonExport({ controller }: { controller: EditorController | null
         showLabel={Boolean(controller?.needsReload)}
         disabled={!controller}
         onClick={() => {
-          if (controller) download(controller.modified.getValue(), filename);
+          if (controller)
+            downloadTextFile(
+              filename,
+              controller.modified.getValue(),
+              'application/json;charset=utf-8',
+            );
         }}
       />
       <EditorTool
@@ -120,7 +124,7 @@ export function JsonExport({ controller }: { controller: EditorController | null
           <EditorTool
             glyph="download"
             label={t('editor.export')}
-            onClick={() => download(text, filename)}
+            onClick={() => downloadTextFile(filename, text, 'application/json;charset=utf-8')}
           />
           <EditorTool
             glyph="dismiss"

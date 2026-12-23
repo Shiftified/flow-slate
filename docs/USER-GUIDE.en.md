@@ -11,7 +11,7 @@ FlowSlate focuses on **editing existing Power Automate flows**. Keep using Power
 2. **Open a flow**
    Pick an environment and open the flow you want to update.
 3. **Work with your AI chat (or edit directly)**
-   Describe the change in plain language, copy the prompt, and paste it into your company-approved AI chat. You can also edit the JSON on the right directly.
+   Describe the change in plain language, copy the prompt, and paste it into your company-approved AI chat. When a flow is long, FlowSlate also downloads a `.txt` definition file to attach in the chat. You can also edit the JSON on the right directly.
 4. **Review and apply**
    Paste the AI reply back to inspect every change and any connection impact. Apply it and compare the overall structure in **Flow diagram**. One click of **Undo** reverts the entire patch.
 5. **Upload and test**
