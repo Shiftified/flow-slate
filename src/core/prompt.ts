@@ -208,10 +208,11 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const { delivery = 'auto' } = input;
   const language =
     input.language === 'th' ? 'Thai' : input.language === 'en' ? 'English' : 'Japanese';
-  const inlineText = assemblePrompt(input, language);
-  const useAttachment =
-    delivery === 'attachment' || (delivery !== 'inline' && inlineText.length > PROMPT_INLINE_LIMIT);
-  if (!useAttachment) return { text: inlineText, attachment: null };
+  if (delivery !== 'attachment') {
+    const inlineText = assemblePrompt(input, language);
+    if (delivery === 'inline' || inlineText.length <= PROMPT_INLINE_LIMIT)
+      return { text: inlineText, attachment: null };
+  }
   const filename = `FlowSlate-${flowFileStem(input.flowName)}-${input.hash.slice(0, 8)}.txt`;
   return {
     text: assemblePrompt(input, language, filename),

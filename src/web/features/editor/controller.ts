@@ -431,7 +431,7 @@ export class EditorController {
   }
   downloadAttachment() {
     const attachment = this.activeAttachment;
-    if (!attachment || !this.alive || this.busy) return;
+    if (!attachment || this.busy) return;
     if (this.handoff.kind === 'prompt' && this.handoff.attachment === attachment)
       this.handoff.downloaded = true;
     this.deps.download(attachment.filename, attachment.text);

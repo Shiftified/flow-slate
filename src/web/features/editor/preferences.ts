@@ -36,11 +36,7 @@ export function readChat(): ChatPreference {
     return { ...fallback, saved: false };
   }
 }
-export function saveChat(
-  id: string,
-  custom: string,
-  delivery: PromptDeliveryMode = 'auto',
-): ChatPreference {
+export function saveChat(id: string, custom: string, delivery: PromptDeliveryMode): ChatPreference {
   try {
     localStorage.setItem(key, JSON.stringify({ id, custom, delivery }));
     return { id, custom, delivery, saved: true };
