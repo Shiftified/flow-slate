@@ -26,7 +26,7 @@ Power Automate の既存フローを、いつもの AI チャットで手早く�
 
 ## はじめ方
 
-1. [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) から `FlowSlate-v1.0.0.zip` をダウンロードし、任意のフォルダーに展開して `Start FlowSlate.cmd` を開きます。
+1. [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) から `FlowSlate-v1.1.0.zip` をダウンロードし、任意のフォルダーに展開して `Start FlowSlate.cmd` を開きます。
 2. ブラウザーが開いたら会社のアカウントでサインインします。
 3. 直したいフローを選び、AI チャットと往復しながら編集・反映します。
 

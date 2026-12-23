@@ -26,7 +26,7 @@ Instead of clicking through actions one by one in the browser, describe what you
 
 ## Quick start
 
-1. Download `FlowSlate-v1.0.0.zip` from [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest), extract it to a local folder, and open `Start FlowSlate.cmd`.
+1. Download `FlowSlate-v1.1.0.zip` from [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest), extract it to a local folder, and open `Start FlowSlate.cmd`.
 2. Sign in with your company account when the browser opens.
 3. Open a flow, work with your AI chat, review the changes, and upload.
 

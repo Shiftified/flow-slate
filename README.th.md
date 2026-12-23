@@ -26,7 +26,7 @@
 
 ## เริ่มต้นใช้งาน
 
-1. ดาวน์โหลด `FlowSlate-v1.0.0.zip` จาก [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) แตกไฟล์ลงในโฟลเดอร์ แล้วเปิด `Start FlowSlate.cmd`
+1. ดาวน์โหลด `FlowSlate-v1.1.0.zip` จาก [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) แตกไฟล์ลงในโฟลเดอร์ แล้วเปิด `Start FlowSlate.cmd`
 2. เมื่อเบราว์เซอร์เปิดขึ้น ให้ลงชื่อเข้าใช้ด้วยบัญชีบริษัทของคุณ
 3. เลือก Flow ที่ต้องการแก้ไข ใช้ AI ช่วยแก้ไขและตรวจสอบการเปลี่ยนแปลงก่อนอัปเดตกลับไปยัง Power Automate
 
