@@ -15,24 +15,27 @@ Instead of clicking through actions one by one in the browser, describe what you
 ## Built for everyday work PCs
 
 - **No installer or admin rights**: Extract the ZIP and run it. Everything stays on your machine.
-- **No AI API keys**: Copy and paste manually with your company-approved AI chat (Copilot, ChatGPT, and others)—nothing is sent automatically.
+- **No AI API keys**: Copy and paste manually with your company-approved AI chat (Copilot, ChatGPT, and others). Nothing is sent automatically.
 - **Safe to iterate**: Revert an entire applied patch with one undo, keep automatic pre-upload backups, and stop automatically if someone else edited the flow first.
 
 ## Screenshots
 
-![FlowSlate editor with AI handoff and side-by-side JSON diff](docs/img/editor-en.png)
+![FlowSlate editor with AI handoff and inline JSON diff](docs/img/editor-en.png)
 
 ![FlowSlate Compare flow diagram showing added and updated steps](docs/img/diagram-en.png)
 
 ## Quick start
 
-1. Download `FlowSlate-v1.1.0.zip` from [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest), extract it to a local folder, and open `Start FlowSlate.cmd`.
+1. Download the latest ZIP archive from [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest), extract it to a local folder, and open `Start FlowSlate.cmd`.
 2. Sign in with your company account when the browser opens.
 3. Open a flow, work with your AI chat, review the changes, and upload.
 
-## Links
+## Documentation
 
-- [User guide](docs/USER-GUIDE.en.md) · [Release notes](docs/RELEASE-NOTES.md) · [Development](docs/DEVELOPMENT.md) · [Third-party notices](docs/THIRD-PARTY-NOTICES.md) · [MIT License](LICENSE)
-- Running from source (Node.js 22.12+): `npm ci` → `npm run build` → `npm start`
+- [User guide](docs/USER-GUIDE.en.md)
+- [Release notes](docs/RELEASE-NOTES.md)
+- [Development](docs/DEVELOPMENT.md)
+- [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
+- [MIT License](LICENSE)
 
 _FlowSlate is an independent tool and is not an official Microsoft product._

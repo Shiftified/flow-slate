@@ -26,13 +26,16 @@ Power Automate の既存フローを、いつもの AI チャットで手早く�
 
 ## はじめ方
 
-1. [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) から `FlowSlate-v1.1.0.zip` をダウンロードし、任意のフォルダーに展開して `Start FlowSlate.cmd` を開きます。
+1. [GitHub Releases](https://github.com/Shiftified/flow-slate/releases/latest) から最新版の ZIP ファイルをダウンロードし、任意のフォルダーに展開して `Start FlowSlate.cmd` を開きます。
 2. ブラウザーが開いたら会社のアカウントでサインインします。
 3. 直したいフローを選び、AI チャットと往復しながら編集・反映します。
 
-## リンク
+## ドキュメント
 
-- [はじめての操作ガイド](docs/USER-GUIDE.md) · [リリースノート](docs/RELEASE-NOTES.md) · [開発者向け情報 (EN)](docs/DEVELOPMENT.md) · [第三者ソフトウェア](docs/THIRD-PARTY-NOTICES.md) · [MIT License](LICENSE)
-- ソースから起動する場合（Node.js 22.12+）：`npm ci` → `npm run build` → `npm start`
+- [操作ガイド](docs/USER-GUIDE.md)
+- [リリースノート](docs/RELEASE-NOTES.md)
+- [開発者向け情報（英語）](docs/DEVELOPMENT.md)
+- [サードパーティライセンス](docs/THIRD-PARTY-NOTICES.md)
+- [MIT License](LICENSE)
 
 _FlowSlate は独立したツールであり、Microsoft の公式製品ではありません。_
