@@ -236,7 +236,8 @@ export const ja = {
   'handoff.deliveryAuto': '自動（長い場合は .txt を添付）',
   'handoff.deliveryInline': '常にプロンプトへ含める',
   'handoff.deliveryAttachment': '常に .txt ファイルで添付',
-  'handoff.attachNotice': 'この .txt ファイルをチャットに添付してください。',
+  'handoff.attachNotice':
+    'コピーしたプロンプトを貼り付け、この .txt ファイルも一緒に添付してください。',
   'handoff.redownload': '.txt を再ダウンロード',
   'editor.request': '変更したい内容を入力',
   'editor.chat': 'AIチャット',

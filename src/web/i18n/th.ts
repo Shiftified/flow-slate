@@ -220,7 +220,7 @@ export const th = {
   'handoff.deliveryAuto': 'อัตโนมัติ (แนบไฟล์ .txt เมื่อยาว)',
   'handoff.deliveryInline': 'ใส่ในพรอมป์ต์เสมอ',
   'handoff.deliveryAttachment': 'แนบเป็นไฟล์ .txt เสมอ',
-  'handoff.attachNotice': 'แนบไฟล์ .txt นี้ในแชตด้วย',
+  'handoff.attachNotice': 'วางพรอมป์ต์ที่คัดลอกไว้ พร้อมแนบไฟล์ .txt นี้ไปด้วยในแชต',
   'handoff.redownload': 'ดาวน์โหลด .txt อีกครั้ง',
   'editor.request': 'ระบุสิ่งที่ต้องการแก้ไข',
   'editor.chat': 'แชต AI',

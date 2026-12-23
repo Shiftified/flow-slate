@@ -2858,7 +2858,9 @@ test('long definitions switch to .txt attachments automatically and honor manual
 
   const attachmentNotice = step(page, 2).locator('.handoff-attachment');
   await expect(attachmentNotice).toBeVisible();
-  await expect(attachmentNotice).toContainText('この .txt ファイルをチャットに添付してください。');
+  await expect(attachmentNotice).toContainText(
+    'コピーしたプロンプトを貼り付け、この .txt ファイルも一緒に添付してください。',
+  );
   await expect(attachmentNotice.locator('code')).toHaveText(expectedLargeFilename);
   const redownload = attachmentNotice.getByRole('button', {
     name: '.txt を再ダウンロード',

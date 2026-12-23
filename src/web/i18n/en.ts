@@ -234,7 +234,7 @@ export const en = {
   'handoff.deliveryAuto': 'Auto (.txt file when long)',
   'handoff.deliveryInline': 'Always include in prompt',
   'handoff.deliveryAttachment': 'Always attach as .txt file',
-  'handoff.attachNotice': 'Attach this .txt file in the chat.',
+  'handoff.attachNotice': 'Paste the copied prompt and attach this .txt file together in the chat.',
   'handoff.redownload': 'Download .txt again',
   'editor.request': 'What would you like to change?',
   'editor.chat': 'AI chat',
