@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { MAX_PATCH_OPERATIONS } from '../../.cache/node/core/patch.js';
-import { buildPrompt } from '../../.cache/node/core/prompt.js';
+import { buildPrompt, flowFileStem, PROMPT_INLINE_LIMIT } from '../../.cache/node/core/prompt.js';
 
 const definition = {
   triggers: {},
   actions: { Send: { type: 'Compose', inputs: '<a href="https://example.test">````</a>' } },
 };
 const compact = JSON.stringify(definition);
+const pretty = JSON.stringify(definition, null, 2);
 const input = {
   flowName: '  Approval\n Flow  ',
   language: 'ja',
@@ -18,6 +19,19 @@ const input = {
   diagnostics: [],
 };
 
+function makePaddedInput(paddingLength) {
+  const paddedDefinition = {
+    triggers: {},
+    actions: { Pad: { type: 'Compose', inputs: 'x'.repeat(paddingLength) } },
+  };
+  const paddedCompact = JSON.stringify(paddedDefinition);
+  return {
+    ...input,
+    definition: paddedDefinition,
+    hash: createHash('sha256').update(paddedCompact).digest('hex'),
+  };
+}
+
 test('all patch requests keep the same structural and naming rules, even on repair', () => {
   const prior = { error: 'missing action', previousResponse: 'old answer' };
   for (const followUp of [
@@ -25,7 +39,8 @@ test('all patch requests keep the same structural and naming rules, even on repa
     { kind: 'repair', ...prior },
     { kind: 'upload', provider: 'dataverse', ...prior },
   ]) {
-    const prompt = buildPrompt({ ...input, followUp });
+    const { text: prompt, attachment } = buildPrompt({ ...input, followUp });
+    assert.equal(attachment, null);
     assert.ok(prompt.startsWith('Flow: Approval Flow\n'));
     assert.ok(prompt.includes(input.request));
     assert.ok(prompt.includes(`"baseSha256":"${input.hash}"`));
@@ -65,13 +80,14 @@ test('all patch requests keep the same structural and naming rules, even on repa
 });
 
 test('diagnostics report the current subject and path as advice alongside the hash', () => {
-  const prompt = buildPrompt({
+  const { text: prompt, attachment } = buildPrompt({
     ...input,
     language: 'th',
     diagnostics: [
       { code: 'ACTION_REFERENCE_MISSING', subject: 'A', path: '/actions/Send', message: 'ไม่มี A' },
     ],
   });
+  assert.equal(attachment, null);
   assert.match(prompt, /Thai/);
   assert.ok(prompt.includes(`BASE_SHA256\n${input.hash}`));
   assert.match(
@@ -79,6 +95,7 @@ test('diagnostics report the current subject and path as advice alongside the ha
     /LOCAL_STATIC_ANALYSIS[\s\S]*ACTION_REFERENCE_MISSING.*ไม่มี A.*\/actions\/Send/,
   );
   assert.match(prompt, /Do not invent unrelated changes/);
+  assert.match(prompt, /describe exactly the definition below\./);
 });
 
 test('stale responses are reference material for a new patch on the current definition', () => {
@@ -87,11 +104,12 @@ test('stale responses are reference material for a new patch on the current defi
     summary: 'previous patch',
     patch: [],
   });
-  const prompt = buildPrompt({
+  const { text: prompt, attachment } = buildPrompt({
     ...input,
     request: '',
     followUp: { kind: 'repair', error: 'PATCH_BASE_MISMATCH', previousResponse },
   });
+  assert.equal(attachment, null);
   assert.match(prompt, /preserving intervening edits/);
   assert.match(prompt, /PATCH_BASE_MISMATCH/);
   assert.ok(prompt.includes(`BASE_SHA256\n${input.hash}`));
@@ -102,8 +120,16 @@ test('stale responses are reference material for a new patch on the current defi
 test('upload recovery describes the actual write and keeps human Designer steps separate', () => {
   for (const provider of ['dataverse', 'flowrp']) {
     const failure = { provider, error: 'InvalidTemplate', previousResponse: 'previous patch' };
-    const repair = buildPrompt({ ...input, followUp: { ...failure, kind: 'upload' } });
-    const designer = buildPrompt({ ...input, followUp: { ...failure, kind: 'designer' } });
+    const { text: repair, attachment: repairAttachment } = buildPrompt({
+      ...input,
+      followUp: { ...failure, kind: 'upload' },
+    });
+    const { text: designer, attachment: designerAttachment } = buildPrompt({
+      ...input,
+      followUp: { ...failure, kind: 'designer' },
+    });
+    assert.equal(repairAttachment, null);
+    assert.equal(designerAttachment, null);
     for (const prompt of [repair, designer]) {
       assert.match(prompt, /InvalidTemplate/);
       if (provider === 'dataverse') assert.match(prompt, /conditional Dataverse upload/);
@@ -116,5 +142,103 @@ test('upload recovery describes the actual write and keeps human Designer steps 
     assert.match(designer, /step-by-step instructions/);
     assert.ok(designer.includes(compact));
     assert.doesNotMatch(designer, /OUTPUT CONTRACT|previous patch|FLOW STYLE RULES/);
+  }
+});
+
+test('auto delivery stays inline up to PROMPT_INLINE_LIMIT and switches to attachment above it', () => {
+  const baseline = buildPrompt({ ...makePaddedInput(1), delivery: 'inline' }).text.length;
+  const exactPad = 1 + (PROMPT_INLINE_LIMIT - baseline);
+
+  const atLimit = buildPrompt(makePaddedInput(exactPad));
+  assert.equal(atLimit.text.length, PROMPT_INLINE_LIMIT);
+  assert.equal(atLimit.attachment, null);
+  assert.ok(atLimit.text.includes('x'.repeat(exactPad)));
+
+  const overInput = makePaddedInput(exactPad + 1);
+  const overLimit = buildPrompt(overInput);
+  const expectedName = `FlowSlate-Approval_ Flow-${overInput.hash.slice(0, 8)}.txt`;
+  assert.deepEqual(overLimit.attachment, {
+    filename: expectedName,
+    text: JSON.stringify(overInput.definition, null, 2),
+  });
+  assert.ok(!overLimit.text.includes('x'.repeat(64)));
+  assert.ok(overLimit.text.includes(expectedName));
+});
+
+test('inline delivery keeps inline JSON even when total prompt exceeds PROMPT_INLINE_LIMIT', () => {
+  const largeInput = makePaddedInput(PROMPT_INLINE_LIMIT);
+  const result = buildPrompt({ ...largeInput, delivery: 'inline' });
+  assert.equal(result.attachment, null);
+  assert.ok(result.text.length > PROMPT_INLINE_LIMIT);
+  assert.ok(result.text.includes(JSON.stringify(largeInput.definition)));
+});
+
+test('attachment delivery omits inline JSON and formats attachment prompts across all kinds and languages', () => {
+  assert.equal(flowFileStem('   <>:"/\\|?*..   '), '_________');
+  assert.equal(flowFileStem('   ...   '), 'flow');
+
+  const expectedFilename = `FlowSlate-Approval _ Flow-${input.hash.slice(0, 8)}.txt`;
+  const prior = { error: 'InvalidTemplate', previousResponse: 'old answer' };
+  const followUps = [
+    undefined,
+    { kind: 'repair', ...prior },
+    { kind: 'upload', provider: 'dataverse', ...prior },
+    { kind: 'designer', provider: 'dataverse', ...prior },
+  ];
+  const languages = [
+    ['ja', 'Japanese'],
+    ['th', 'Thai'],
+    ['en', 'English'],
+  ];
+
+  for (const [code, label] of languages) {
+    for (const followUp of followUps) {
+      const { text: prompt, attachment } = buildPrompt({
+        ...input,
+        flowName: '  Approval / Flow  ',
+        language: code,
+        delivery: 'attachment',
+        diagnostics: [
+          {
+            code: 'ACTION_REFERENCE_MISSING',
+            subject: 'A',
+            path: '/actions/Send',
+            message: 'missing A',
+          },
+        ],
+        ...(followUp ? { followUp } : {}),
+      });
+      assert.deepEqual(attachment, { filename: expectedFilename, text: pretty });
+      assert.ok(!prompt.includes(compact));
+      assert.ok(!prompt.includes(pretty));
+      assert.ok(!prompt.includes('https://example.test'));
+      assert.ok(prompt.includes(`"${expectedFilename}"`));
+      assert.ok(prompt.includes(`(use ${label} if unclear)`));
+      assert.ok(prompt.includes('downloaded automatically when this prompt was copied'));
+
+      if (followUp?.kind === 'designer') {
+        assert.ok(
+          prompt.includes(
+            `CURRENT_EDITED_DEFINITION_JSON\nSee the attached UTF-8 text file "${expectedFilename}".`,
+          ),
+        );
+        assert.doesNotMatch(prompt, /OUTPUT CONTRACT|old answer|FLOW STYLE RULES/);
+      } else {
+        assert.ok(prompt.includes('Missing-attachment exception:'));
+        assert.ok(
+          prompt.includes(
+            `Once "${expectedFilename}" is attached and readable, return exactly one fenced JSON code block and no prose outside it. Every response must contain:`,
+          ),
+        );
+        assert.ok(
+          prompt.includes(`so they describe exactly the attached file "${expectedFilename}".`),
+        );
+        assert.ok(
+          prompt.includes(
+            `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 text file "${expectedFilename}" (pretty-printed JSON matching BASE_SHA256 ${input.hash}). Read the complete attached file as CURRENT_DEFINITION_JSON.`,
+          ),
+        );
+      }
+    }
   }
 });

@@ -1,5 +1,11 @@
 import { fence, MAX_PATCH_OPERATIONS } from './patch.js';
 
+export const PROMPT_INLINE_LIMIT = 16_000;
+export const PROMPT_DELIVERY_MODES = ['auto', 'inline', 'attachment'] as const;
+export type PromptDeliveryMode = (typeof PROMPT_DELIVERY_MODES)[number];
+export type PromptAttachment = { filename: string; text: string };
+export type BuiltPrompt = { text: string; attachment: PromptAttachment | null };
+
 export type PromptFollowUp =
   | { kind: 'repair'; error: string; previousResponse: string }
   | {
@@ -17,11 +23,27 @@ export type PromptInput = {
   hash: string;
   diagnostics: readonly { code: string; subject: string; path: string; message: string }[];
   followUp?: PromptFollowUp;
+  delivery?: PromptDeliveryMode;
 };
 
-function patchRules(hash: string, language: string) {
+export function flowFileStem(flowName: string): string {
+  return (
+    Array.from(flowName.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').trim())
+      .slice(0, 60)
+      .join('')
+      .replace(/[. ]+$/, '') || 'flow'
+  );
+}
+
+function patchRules(hash: string, language: string, attachmentFilename?: string) {
+  const contractLead = attachmentFilename
+    ? `Missing-attachment exception: if the file "${attachmentFilename}" is not attached or its JSON contents cannot be read, do NOT output a JSON code block. Reply only in plain text in the user's language (use ${language} if unclear), telling them that "${attachmentFilename}" was downloaded automatically when this prompt was copied and asking them to attach that file and send the message again.\nOnce "${attachmentFilename}" is attached and readable, return exactly one fenced JSON code block and no prose outside it. Every response must contain:`
+    : 'Return exactly one fenced JSON code block and no prose outside it. Every response must contain:';
+  const sourceBehavior = attachmentFilename
+    ? `- CURRENT_DEFINITION_JSON is supplied in the attached UTF-8 text file "${attachmentFilename}". It was parsed and formatted by the local app immediately before this prompt was copied, so it is valid JSON.\n- Treat the attached file "${attachmentFilename}" as the sole authoritative source for CURRENT_DEFINITION_JSON. Never guess the flow structure if the file is missing or unreadable; follow the OUTPUT CONTRACT missing-attachment exception instead.`
+    : "- CURRENT_DEFINITION_JSON was parsed successfully by the local app immediately before this prompt was copied. It is valid JSON.\n- The chat UI's Markdown rendering may visually turn HTML, URLs, or anchor strings inside the JSON into links or duplicated/malformed-looking HTML. That is a chat-rendering artifact, not source corruption. Ignore it. Never return NEEDS_INFORMATION or an empty patch merely because HTML/link text looks broken in the chat UI. Treat the source code block as authoritative.";
   return `OUTPUT CONTRACT
-Return exactly one fenced JSON code block and no prose outside it. Every response must contain:
+${contractLead}
 {"baseSha256":"${hash}","summary":"Short plain-text summary","messageMarkdown":"Human-facing Markdown answer","patch":[{"op":"add|remove|replace","path":"/JSON/Pointer/path","value":"value when required"}]}
 
 - Write summary and messageMarkdown in ${language}. Return baseSha256 unchanged and use the literal NEEDS_INFORMATION: prefix in every language when asking a question.
@@ -32,8 +54,7 @@ Return exactly one fenced JSON code block and no prose outside it. Every respons
 - If required information is missing, keep "patch" empty and begin "messageMarkdown" with NEEDS_INFORMATION: followed by the question.
 
 IMPORTANT BEHAVIOR
-- CURRENT_DEFINITION_JSON was parsed successfully by the local app immediately before this prompt was copied. It is valid JSON.
-- The chat UI's Markdown rendering may visually turn HTML, URLs, or anchor strings inside the JSON into links or duplicated/malformed-looking HTML. That is a chat-rendering artifact, not source corruption. Ignore it. Never return NEEDS_INFORMATION or an empty patch merely because HTML/link text looks broken in the chat UI. Treat the source code block as authoritative.
+${sourceBehavior}
 - User requests may be short or ambiguous. Make a strong best-effort interpretation from the whole definition and apply normal Power Automate naming and structure best practices. Do not refuse just because exact action names, variable names, or every target were not specified.
 - Example: "Please change the action name and variable name appropriately." means inspect the definition, choose clear consistent English names, rename the relevant actions/variables, and update every dependent reference consistently.
 - Use NEEDS_INFORMATION only when a required external fact is truly absent, or when different reasonable interpretations would materially change business behavior, security, connections, or target resources.
@@ -86,7 +107,7 @@ PATCH RULES
 12. Use at most ${MAX_PATCH_OPERATIONS} operations. If renumbering would exceed the limit, replace the affected actions collection with all its updated contents, preserving every unrelated field. Never truncate the changes or omit dependent references.`;
 }
 
-function analysis(findings: PromptInput['diagnostics']) {
+function analysis(findings: PromptInput['diagnostics'], attachmentFilename?: string) {
   const lines = findings.map(({ code, subject, path, message }) =>
     `- [${code}] advisory: ${message} (${subject}) at ${path}`.replace(/[\r\n]+/g, ' '),
   );
@@ -98,7 +119,7 @@ DIAGNOSTIC HANDLING RULES
 - The findings are advisory local findings. Fix issues that are relevant to the user's requested change.
 - Do not invent unrelated changes merely to make warnings disappear.
 - If the user asks for general optimization or cleanup, you may also address confirmed diagnostics.
-- The findings were computed against CURRENT_DEFINITION_JSON immediately before this prompt was copied, so they describe exactly the definition below.`;
+- The findings were computed against CURRENT_DEFINITION_JSON immediately before this prompt was copied, so they describe exactly ${attachmentFilename ? `the attached file "${attachmentFilename}"` : 'the definition below'}.`;
 }
 
 function attempt(provider: 'dataverse' | 'flowrp') {
@@ -128,16 +149,16 @@ const designerRules = `DESIGNER INSTRUCTION RULES
 - Do not return another JSON Patch or JSON code changes. This request is for human instructions only.
 - Do not invent tenant-specific facts. If a required screen or permission cannot be known, tell the user what to check.`;
 
-export function buildPrompt(input: PromptInput): string {
+function assemblePrompt(input: PromptInput, language: string, attachmentFilename?: string): string {
   const { hash, request, definition, diagnostics, followUp } = input;
-  const language =
-    input.language === 'th' ? 'Thai' : input.language === 'en' ? 'English' : 'Japanese';
   const flow = `Flow: ${input.flowName.trim().replace(/\s+/g, ' ')}`;
-  const json = fence(JSON.stringify(definition), 'json');
   const user = `USER REQUEST\n${fence(request || '(No original request text was saved.)')}`;
   const sections = [flow];
   switch (followUp?.kind) {
-    case 'designer':
+    case 'designer': {
+      const editedDefinition = attachmentFilename
+        ? `CURRENT_EDITED_DEFINITION_JSON\nSee the attached UTF-8 text file "${attachmentFilename}". Read that file as CURRENT_EDITED_DEFINITION_JSON before writing steps. If "${attachmentFilename}" is not attached or cannot be read, do not guess the flow structure; reply only in the user's language (use ${language} if unclear), telling them that "${attachmentFilename}" was downloaded automatically when this prompt was copied and asking them to attach that file.`
+        : `CURRENT_EDITED_DEFINITION_JSON\n${fence(JSON.stringify(definition), 'json')}`;
       return [
         flow,
         `JSON-level editing is not practical for this change. Explain in ${language} how a human can perform the requested change manually in Power Automate Designer.`,
@@ -145,8 +166,9 @@ export function buildPrompt(input: PromptInput): string {
         `LOCAL UPLOAD ERROR\n${fence(followUp.error)}`,
         attempt(followUp.provider),
         designerRules,
-        `CURRENT_EDITED_DEFINITION_JSON\n${json}`,
+        editedDefinition,
       ].join('\n\n');
+    }
     case 'upload':
       sections.push(
         'The edited definition was not uploaded successfully. Diagnose the reported upload error and return a corrected JSON Patch for the current edited definition.',
@@ -170,11 +192,29 @@ export function buildPrompt(input: PromptInput): string {
         user,
       );
   }
-  sections.push(patchRules(hash, language));
+  sections.push(patchRules(hash, language, attachmentFilename));
   if (followUp) sections.push(followUp.kind === 'repair' ? repairRules : uploadRules);
-  if (diagnostics.length) sections.push(analysis(diagnostics));
-  sections.push(`BASE_SHA256\n${hash}`, `CURRENT_DEFINITION_JSON\n${json}`);
+  if (diagnostics.length) sections.push(analysis(diagnostics, attachmentFilename));
+  const currentDefinition = attachmentFilename
+    ? `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 text file "${attachmentFilename}" (pretty-printed JSON matching BASE_SHA256 ${hash}). Read the complete attached file as CURRENT_DEFINITION_JSON.`
+    : `CURRENT_DEFINITION_JSON\n${fence(JSON.stringify(definition), 'json')}`;
+  sections.push(`BASE_SHA256\n${hash}`, currentDefinition);
   if (followUp?.previousResponse)
     sections.push(`PREVIOUS_RESPONSE\n${fence(followUp.previousResponse)}`);
   return sections.join('\n\n');
+}
+
+export function buildPrompt(input: PromptInput): BuiltPrompt {
+  const { delivery = 'auto' } = input;
+  const language =
+    input.language === 'th' ? 'Thai' : input.language === 'en' ? 'English' : 'Japanese';
+  const inlineText = assemblePrompt(input, language);
+  const useAttachment =
+    delivery === 'attachment' || (delivery !== 'inline' && inlineText.length > PROMPT_INLINE_LIMIT);
+  if (!useAttachment) return { text: inlineText, attachment: null };
+  const filename = `FlowSlate-${flowFileStem(input.flowName)}-${input.hash.slice(0, 8)}.txt`;
+  return {
+    text: assemblePrompt(input, language, filename),
+    attachment: { filename, text: JSON.stringify(input.definition, null, 2) },
+  };
 }

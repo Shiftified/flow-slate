@@ -349,7 +349,7 @@ export class EditorController {
       this.check(snapshot);
       if (this.request !== request || this.handoff !== state)
         throw new EditorError('STALE_OPERATION');
-      const text = buildPrompt({
+      const { text } = buildPrompt({
         flowName: this.document.name,
         language,
         definition: parsed.definition,
