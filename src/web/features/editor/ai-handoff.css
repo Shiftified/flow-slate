@@ -15,27 +15,53 @@
 .handoff-attachment {
   display: grid;
   justify-items: start;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-surface);
-  background: var(--surface);
+  background: var(--surface-subtle);
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.handoff-attachment code {
-  color: var(--accent-strong);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.45;
-  overflow-wrap: anywhere;
+}
+.workflow-step[aria-current] .handoff-attachment {
+  background: var(--surface);
+}
+.handoff-attachment p {
+  color: var(--ink-3);
+}
+.handoff-attachment-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--accent-strong);
+}
+.handoff-attachment-file svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.handoff-attachment-name {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.handoff-attachment-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .handoff-attachment .fui-Button {
   max-width: 100%;
   height: auto;
   min-height: 32px;
-  padding-block: 5px;
+  margin-top: 2px;
+  padding-block: 4px;
+  background: var(--surface);
   white-space: normal;
 }
 .workflow-step,
@@ -61,8 +87,7 @@
 .step-number,
 .handoff-row,
 .handoff-row > span,
-.handoff-error,
-.chat-target {
+.handoff-error {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -174,7 +199,7 @@
 .workflow-step textarea,
 .workflow-popover textarea,
 .workflow-popover input,
-.chat-target select {
+.chat-field select {
   border: 1px solid var(--border-control);
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -195,10 +220,13 @@
 .workflow-popover textarea {
   height: 38vh;
 }
+.chat-field select {
+  padding: 8px 10px;
+}
 .workflow-step textarea:hover,
 .workflow-popover textarea:hover,
 .workflow-popover input:hover,
-.chat-target select:hover {
+.chat-field select:hover {
   border-color: var(--border-hover);
 }
 #ai-request {
@@ -207,13 +235,29 @@
 .workflow-step textarea:focus,
 .workflow-popover textarea:focus,
 .workflow-popover input:focus,
-.chat-target select:focus {
+.chat-field select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
   border-color: var(--accent);
 }
-.chat-target svg {
+.chat-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.chat-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+.chat-field-label svg {
   flex: none;
+  width: 16px;
+  height: 16px;
 }
 @media (max-height: 800px) {
   .workflow-step {

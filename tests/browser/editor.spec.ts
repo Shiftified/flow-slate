@@ -2858,9 +2858,7 @@ test('long definitions switch to .txt attachments automatically and honor manual
 
   const attachmentNotice = step(page, 2).locator('.handoff-attachment');
   await expect(attachmentNotice).toBeVisible();
-  await expect(attachmentNotice).toContainText(
-    '保存された .txt ファイルをチャットに添付してから貼り付けてください。',
-  );
+  await expect(attachmentNotice).toContainText('この .txt ファイルをチャットに添付してください。');
   await expect(attachmentNotice.locator('code')).toHaveText(expectedLargeFilename);
   const redownload = attachmentNotice.getByRole('button', {
     name: '.txt を再ダウンロード',
@@ -2875,6 +2873,10 @@ test('long definitions switch to .txt attachments automatically and honor manual
   await page.screenshot({
     animations: 'disabled',
     path: 'test-results/workflow-attachment-ja.png',
+  });
+  await workflow(page).screenshot({
+    animations: 'disabled',
+    path: 'test-results/workflow-attachment-card-ja.png',
   });
 
   await page.evaluate(() => {
@@ -2905,7 +2907,7 @@ test('long definitions switch to .txt attachments automatically and honor manual
     path: 'test-results/workflow-chat-settings-delivery-ja.png',
   });
 
-  await deliverySelect.selectOption({ label: 'JSON：常にプロンプトへ含める' });
+  await deliverySelect.selectOption({ label: '常にプロンプトへ含める' });
   await expect(deliverySelect).toHaveValue('inline');
   await page.reload();
   await expect(page.getByRole('heading', { name: flowTitle })).toBeVisible();
@@ -2947,7 +2949,7 @@ test('long definitions switch to .txt attachments automatically and honor manual
   );
   await page
     .getByRole('combobox', { name: 'フロー定義の渡し方', exact: true })
-    .selectOption({ label: 'JSON：常に .txt ファイルで添付' });
+    .selectOption({ label: '常に .txt ファイルで添付' });
   await page.keyboard.press('Escape');
 
   const smallEdited = {

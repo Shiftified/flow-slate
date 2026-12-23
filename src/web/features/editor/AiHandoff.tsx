@@ -235,21 +235,34 @@ export function AiHandoff({
         >
           {t('editor.copy')}
         </Button>
-        {attachment && (
-          <div className="handoff-attachment" role="status">
-            <p>{t('handoff.attachNotice')}</p>
-            <code>{attachment.filename}</code>
-            <Button
-              size="small"
-              appearance="secondary"
-              icon={<Icon name="download" />}
-              disabled={controller.busy}
-              onClick={() => controller.downloadAttachment()}
-            >
-              {t('handoff.redownload')}
-            </Button>
-          </div>
-        )}
+        {attachment &&
+          (() => {
+            const suffixIndex = attachment.filename.lastIndexOf('-');
+            const prefix =
+              suffixIndex > 0 ? attachment.filename.slice(0, suffixIndex) : attachment.filename;
+            const suffix = suffixIndex > 0 ? attachment.filename.slice(suffixIndex) : '';
+            return (
+              <div className="handoff-attachment" role="status">
+                <div className="handoff-attachment-file">
+                  <Icon name="code" />
+                  <code className="handoff-attachment-name" title={attachment.filename}>
+                    <span>{prefix}</span>
+                    {suffix}
+                  </code>
+                </div>
+                <p>{t('handoff.attachNotice')}</p>
+                <Button
+                  size="small"
+                  appearance="secondary"
+                  icon={<Icon name="download" />}
+                  disabled={controller.busy}
+                  onClick={() => controller.downloadAttachment()}
+                >
+                  {t('handoff.redownload')}
+                </Button>
+              </div>
+            );
+          })()}
         {!chat.saved && <p role="status">{t('editor.preferenceWarning')}</p>}
         {copyError && <p role="alert">{t('error.CHAT_URL_INVALID')}</p>}
         {prompt?.openUrl && <ManualCopy controller={controller} />}
@@ -536,10 +549,12 @@ function ChatSettings({
         </Tooltip>
       </PopoverTrigger>
       <PopoverSurface className="workflow-popover" aria-label={label}>
-        <div className="chat-target">
-          <Icon name="chat" />
+        <label className="chat-field">
+          <span className="chat-field-label">
+            <Icon name="chat" />
+            {t('editor.chat')}
+          </span>
           <select
-            aria-label={t('editor.chat')}
             value={custom ? 'custom' : chat.id}
             disabled={busy}
             onChange={(e) => {
@@ -555,7 +570,7 @@ function ChatSettings({
             ))}
             <option value="custom">{t('editor.custom')}</option>
           </select>
-        </div>
+        </label>
         {custom && (
           <form
             className="chat-address"
@@ -588,10 +603,12 @@ function ChatSettings({
             {invalid && <small role="alert">{t('error.CHAT_URL_INVALID')}</small>}
           </form>
         )}
-        <div className="chat-target">
-          <Icon name="code" />
+        <label className="chat-field">
+          <span className="chat-field-label">
+            <Icon name="code" />
+            {t('handoff.delivery')}
+          </span>
           <select
-            aria-label={t('handoff.delivery')}
             value={chat.delivery}
             disabled={busy}
             onChange={(e) => {
@@ -603,7 +620,7 @@ function ChatSettings({
             <option value="inline">{t('handoff.deliveryInline')}</option>
             <option value="attachment">{t('handoff.deliveryAttachment')}</option>
           </select>
-        </div>
+        </label>
       </PopoverSurface>
     </Popover>
   );
