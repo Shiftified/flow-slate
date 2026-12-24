@@ -436,6 +436,7 @@ test('a surviving mention of the old name is not a pure rename', () => {
     { Use: compose("@body('OLD')") },
     { Use: compose(1, after('Old')) },
     { Outer: { type: 'Scope', description: 'd', actions: { old: compose('nested') } } },
+    { Use: compose("@outputs(concat('Ol', 'd'))") },
   ];
   for (const extra of mentions)
     assert.deepEqual(
@@ -443,6 +444,26 @@ test('a surviving mention of the old name is not a pure rename', () => {
       [{ from: 'Old', to: 'New', pureRename: false }],
       JSON.stringify(extra),
     );
+  assert.deepEqual(
+    pairing({ Old: compose('a') }, { ...renamed, Use: compose("@concat('Ol', 'd')") }),
+    [{ from: 'Old', to: 'New', pureRename: true }],
+    'a computed string outside an action reference is not a mention',
+  );
+});
+
+test('a deep tower of renamed bare scopes pairs completely and quickly', () => {
+  const tower = (prefix) =>
+    Array.from({ length: 200 }).reduce(
+      (actions, _, depth) => ({ [`${prefix}_${depth}`]: { type: 'Scope', actions } }),
+      { [`${prefix}_Leaf`]: compose('leaf') },
+    );
+  const [before, after] = ['Old', 'New'].map((prefix) => analyzeDefinition(text(tower(prefix))));
+  const started = performance.now();
+  const pairs = [...pairActions(before, after).byBefore.values()];
+  const elapsed = performance.now() - started;
+  assert.equal(pairs.length, 201);
+  assert.ok(pairs.every(({ pureRename }) => pureRename));
+  assert.ok(elapsed < 1000, `took ${elapsed} ms`);
 });
 
 test('container-like payload keys and container presence count as settings', () => {

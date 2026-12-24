@@ -31,13 +31,14 @@ export type Advisory = {
   action: ActionRecord;
   span: SourceSpan;
 };
+const escapePointer = (part: string | number) =>
+  String(part).replaceAll('~', '~0').replaceAll('/', '~1');
 export const jsonPointer = (path: (string | number)[]) =>
-  path.length
-    ? `/${path.map((part) => String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`
-    : '';
-export const scopePointer = (action: ActionRecord) => jsonPointer(action.path.slice(0, -1));
+  path.length ? `/${path.map(escapePointer).join('/')}` : '';
+export const scopePointer = (action: ActionRecord) =>
+  action.pointer.slice(0, action.pointer.lastIndexOf('/'));
 export const siblingPointer = (action: ActionRecord, name: string) =>
-  jsonPointer([...action.path.slice(0, -1), name]);
+  `${scopePointer(action)}/${escapePointer(name)}`;
 const EXECUTABLE_CONTAINERS = new Set(['Scope', 'Foreach', 'Until', 'If']);
 export const VARIABLE_WRITE_TYPES = new Set([
   'SetVariable',
@@ -527,9 +528,12 @@ function uniqueBy(actions: ActionRecord[], keyOf: (action: ActionRecord) => stri
 
 function childrenByParent(actions: ActionRecord[]) {
   const children = new Map<string, ActionRecord[]>();
-  for (const action of actions)
-    if (action.parent !== null)
-      children.set(action.parent, [...(children.get(action.parent) ?? []), action]);
+  for (const action of actions) {
+    if (action.parent === null) continue;
+    const siblings = children.get(action.parent);
+    if (siblings) siblings.push(action);
+    else children.set(action.parent, [action]);
+  }
   return children;
 }
 
@@ -544,12 +548,16 @@ function runAfterStatuses({ value: { runAfter = {} } }: ActionRecord) {
   return result;
 }
 
-function referencedNames(analysis: Analysis) {
+type ReferencedActionNames = { names: ReadonlySet<string>; uncertain: boolean };
+function referencedActionNames(analysis: Analysis): ReferencedActionNames {
   const names = new Set<string>();
+  let uncertain = false;
   const visit = (value: unknown) => {
-    if (typeof value === 'string')
-      for (const { name } of scanExpressionString(value).references) names.add(name.toLowerCase());
-    else if (Array.isArray(value)) value.forEach(visit);
+    if (typeof value === 'string') {
+      const scanned = scanExpressionString(value);
+      uncertain ||= scanned.uncertainActionReferences;
+      for (const { name } of scanned.references) names.add(name.toLowerCase());
+    } else if (Array.isArray(value)) value.forEach(visit);
     else if (isRecord(value)) {
       Object.keys(value).forEach(visit);
       Object.values(value).forEach(visit);
@@ -559,7 +567,7 @@ function referencedNames(analysis: Analysis) {
   for (const { value } of analysis.actions)
     if (isRecord(value.runAfter))
       for (const name of Object.keys(value.runAfter)) names.add(name.toLowerCase());
-  return names;
+  return { names, uncertain };
 }
 
 type ActionIndex = {
@@ -617,42 +625,64 @@ function pairUnambiguousActions(before: ActionIndex, after: ActionIndex) {
     }
   }
 
+  matchPointersAndMetadata();
+  if (byBefore.size === before.actions.length || byAfter.size === after.actions.length)
+    return { byBefore, byAfter };
+
   const uniqueBeforeNames = uniqueBy(before.actions, (action) => action.name.toLowerCase());
   const beforeSignatures = new Map<string, string>();
+  const waitingOn = new Map<string, string>();
+  const neverSignable = new Set<string>();
   const { after: resolveAfter } = nameResolvers([], before.names, after.names);
   const afterSignatures = new Map(
-    after.actions.map((action) => [
-      action.pointer,
-      signatureOf(ownActionConfig(action), resolveAfter),
-    ]),
+    unpairedAfter()
+      .filter((action) => !isBareScope(action))
+      .map((action) => [action.pointer, signatureOf(ownActionConfig(action), resolveAfter)]),
   );
+  const resolveBefore: NameResolver = (name) => {
+    const key = name.toLowerCase();
+    if (!before.names.has(key)) return { kind: after.names.has(key) ? 'unpaired' : 'unbound' };
+    const afterName = byBefore
+      .get(uniqueBeforeNames.get(key)?.pointer ?? '')
+      ?.after.name.toLowerCase();
+    return afterName === undefined ? { kind: 'unpaired' } : { kind: 'paired', afterName };
+  };
+
+  function signBefore(left: ActionRecord) {
+    if (isBareScope(left) || beforeSignatures.has(left.pointer) || neverSignable.has(left.pointer))
+      return;
+    const waitingFor = waitingOn.get(left.pointer);
+    if (waitingFor !== undefined && !byBefore.has(waitingFor)) return;
+    let blocker = null as string | null;
+    let permanent = false;
+    const trackingResolve: NameResolver = (name) => {
+      const result = resolveBefore(name);
+      if (result.kind === 'unpaired') {
+        const target = uniqueBeforeNames.get(name.toLowerCase());
+        if (target) blocker ??= target.pointer;
+        else permanent = true;
+      }
+      return result;
+    };
+    const signature = signatureOf(ownActionConfig(left), trackingResolve);
+    if (signature !== null) beforeSignatures.set(left.pointer, signature);
+    else if (permanent || blocker === null) neverSignable.add(left.pointer);
+    else waitingOn.set(left.pointer, blocker);
+  }
 
   function matchSignatures(withinContainer: boolean) {
     const lefts = unpairedBefore();
     const rights = unpairedAfter();
-    const resolvers = nameResolvers(byBefore.values(), before.names, after.names);
-    const resolveBefore: NameResolver = (name) =>
-      before.names.has(name.toLowerCase()) && !uniqueBeforeNames.has(name.toLowerCase())
-        ? { kind: 'unpaired' }
-        : resolvers.before(name);
-    const keyOf = (action: ActionRecord, scope: string | null, signature: string | null) => {
-      if (signature === null || isBareScope(action)) return null;
+    const keyOf = (scope: string | null, signature: string | null | undefined) => {
+      if (!signature) return null;
       return withinContainer ? scope && `${scope} ${signature}` : signature;
     };
-    for (const left of lefts) {
-      if (beforeSignatures.has(left.pointer)) continue;
-      const signature = signatureOf(ownActionConfig(left), resolveBefore);
-      if (signature !== null) beforeSignatures.set(left.pointer, signature);
-    }
+    lefts.forEach(signBefore);
     const candidates = uniqueBy(rights, (action) =>
-      keyOf(action, scopePointer(action), afterSignatures.get(action.pointer) ?? null),
+      keyOf(scopePointer(action), afterSignatures.get(action.pointer)),
     );
     const matches = uniqueBy(lefts, (action) =>
-      keyOf(
-        action,
-        scopeAfterPairing(action, byBefore),
-        beforeSignatures.get(action.pointer) ?? null,
-      ),
+      keyOf(scopeAfterPairing(action, byBefore), beforeSignatures.get(action.pointer)),
     );
     const beforeStems = new Set(lefts.map(nameStem));
     const afterStems = new Set(rights.map(nameStem));
@@ -666,7 +696,7 @@ function pairUnambiguousActions(before: ActionIndex, after: ActionIndex) {
   }
 
   function matchBareScopesByChildren() {
-    for (const left of unpairedBefore().filter(isBareScope)) {
+    for (const left of unpairedBefore().filter(isBareScope).reverse()) {
       const children = before.children.get(left.pointer) ?? [];
       const targets = new Set(
         children.map((child) => byBefore.get(child.pointer)?.after.parent ?? null),
@@ -696,7 +726,6 @@ function pairUnambiguousActions(before: ActionIndex, after: ActionIndex) {
     }
   }
 
-  matchPointersAndMetadata();
   let previousSize: number;
   do {
     previousSize = byBefore.size;
@@ -751,7 +780,7 @@ function markPureRenames(
   before: ActionIndex,
   after: ActionIndex,
   { byBefore, equivalent }: ActionPairs,
-  mentionedAfter: ReadonlySet<string>,
+  referencedAfter: ReferencedActionNames,
 ) {
   const keepingBranch = pairsKeepingContainerBranch(before, byBefore);
   const equivalentSubtrees = new Set<ActionPair | undefined>();
@@ -764,7 +793,10 @@ function markPureRenames(
     if (
       children.length !== (after.children.get(pair.after.pointer)?.length ?? 0) ||
       !children.every((child) => equivalentSubtrees.has(byBefore.get(child.pointer))) ||
-      (!keepsName && (after.names.has(oldName) || mentionedAfter.has(oldName))) ||
+      (!keepsName &&
+        (referencedAfter.uncertain ||
+          after.names.has(oldName) ||
+          referencedAfter.names.has(oldName))) ||
       !equivalentRunAfter(pair, before, after, byBefore) ||
       !equivalent(ownActionConfig(action), ownActionConfig(pair.after))
     )
@@ -784,6 +816,7 @@ export function pairActions(before: Analysis, after: Analysis): ActionPairs {
     byAfter,
     equivalent: (beforeValue, afterValue) => equivalentValues(beforeValue, afterValue, resolvers),
   };
-  markPureRenames(beforeIndex, afterIndex, pairs, referencedNames(after));
+  if ([...byBefore.values()].some((pair) => pair.before.pointer !== pair.after.pointer))
+    markPureRenames(beforeIndex, afterIndex, pairs, referencedActionNames(after));
   return pairs;
 }
