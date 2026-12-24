@@ -122,6 +122,54 @@ function sourceIndex(text: string) {
   return { keys, values, properties };
 }
 
+function traverseExecutableActions<TParent>(
+  root: unknown,
+  initialParent: TParent,
+  isContainer: (value: unknown, path: string[]) => value is Record<string, unknown>,
+  onAction: (
+    entry: {
+      name: string;
+      type: string;
+      path: string[];
+      pointer: string;
+      value: Record<string, unknown>;
+    },
+    parent: TParent,
+  ) => TParent,
+): void {
+  function visit(container: unknown, path: string[], parent: TParent) {
+    if (!isContainer(container, path)) return;
+    for (const [name, value] of Object.entries(container)) {
+      const actionPath = [...path, name];
+      if (!isContainer(value, actionPath)) continue;
+      const type = typeof value.type === 'string' ? value.type : '';
+      const nextParent = onAction(
+        {
+          name,
+          type,
+          path: actionPath,
+          pointer: jsonPointer(actionPath),
+          value,
+        },
+        parent,
+      );
+      if (EXECUTABLE_CONTAINERS.has(type))
+        visit(value.actions, [...actionPath, 'actions'], nextParent);
+      if (type === 'If' && isContainer(value.else, [...actionPath, 'else']))
+        visit(value.else.actions, [...actionPath, 'else', 'actions'], nextParent);
+      if (type === 'Switch') {
+        if (isContainer(value.cases, [...actionPath, 'cases']))
+          for (const [branchName, branch] of Object.entries(value.cases))
+            if (isContainer(branch, [...actionPath, 'cases', branchName]))
+              visit(branch.actions, [...actionPath, 'cases', branchName, 'actions'], nextParent);
+        if (isContainer(value.default, [...actionPath, 'default']))
+          visit(value.default.actions, [...actionPath, 'default', 'actions'], nextParent);
+      }
+    }
+  }
+  visit(root, ['actions'], initialParent);
+}
+
 export function walkExecutableActions(
   container: unknown,
   onAction: (entry: {
@@ -132,33 +180,15 @@ export function walkExecutableActions(
     value: Record<string, unknown>;
   }) => void,
 ): void {
-  function visit(current: unknown, path: string[]) {
-    if (!isRecord(current)) return;
-    for (const [name, value] of Object.entries(current)) {
-      if (!isRecord(value)) continue;
-      const actionPath = [...path, name];
-      const type = typeof value.type === 'string' ? value.type : '';
-      onAction({
-        name,
-        type,
-        path: actionPath,
-        pointer: jsonPointer(actionPath),
-        value,
-      });
-      if (EXECUTABLE_CONTAINERS.has(type)) visit(value.actions, [...actionPath, 'actions']);
-      if (type === 'If' && isRecord(value.else))
-        visit(value.else.actions, [...actionPath, 'else', 'actions']);
-      if (type === 'Switch') {
-        if (isRecord(value.cases))
-          for (const [branchName, branch] of Object.entries(value.cases))
-            if (isRecord(branch))
-              visit(branch.actions, [...actionPath, 'cases', branchName, 'actions']);
-        if (isRecord(value.default))
-          visit(value.default.actions, [...actionPath, 'default', 'actions']);
-      }
-    }
-  }
-  visit(container, ['actions']);
+  traverseExecutableActions<undefined>(
+    container,
+    undefined,
+    (value): value is Record<string, unknown> => isRecord(value),
+    (entry) => {
+      onAction(entry);
+      return undefined;
+    },
+  );
 }
 
 export function analyzeDefinition(text: string) {
@@ -172,15 +202,14 @@ export function analyzeDefinition(text: string) {
     if (value !== undefined) graphIssue ??= jsonPointer(path);
     return false;
   }
-  function visit(container: unknown, path: string[], parent: ActionRecord | null) {
-    if (!checkGraphContainer(container, path)) return;
-    for (const [name, value] of Object.entries(container)) {
-      const actionPath = [...path, name];
-      if (!checkGraphContainer(value, actionPath)) continue;
-      const pointer = jsonPointer(actionPath);
+  traverseExecutableActions<ActionRecord | null>(
+    parsed.definition.actions,
+    null,
+    checkGraphContainer,
+    ({ name, type, path: actionPath, pointer, value }, parent) => {
       const action: ActionRecord = {
         name,
-        type: typeof value.type === 'string' ? value.type : '',
+        type,
         path: actionPath,
         pointer,
         parent: parent?.pointer ?? null,
@@ -189,21 +218,9 @@ export function analyzeDefinition(text: string) {
         span: source.keys.get(pointer) as SourceSpan,
       };
       actions.push(action);
-      if (EXECUTABLE_CONTAINERS.has(action.type))
-        visit(value.actions, [...actionPath, 'actions'], action);
-      if (action.type === 'If' && checkGraphContainer(value.else, [...actionPath, 'else']))
-        visit(value.else.actions, [...actionPath, 'else', 'actions'], action);
-      if (action.type === 'Switch') {
-        if (checkGraphContainer(value.cases, [...actionPath, 'cases']))
-          for (const [name, branch] of Object.entries(value.cases))
-            if (checkGraphContainer(branch, [...actionPath, 'cases', name]))
-              visit(branch.actions, [...actionPath, 'cases', name, 'actions'], action);
-        if (checkGraphContainer(value.default, [...actionPath, 'default']))
-          visit(value.default.actions, [...actionPath, 'default', 'actions'], action);
-      }
-    }
-  }
-  visit(parsed.definition.actions, ['actions'], null);
+      return action;
+    },
+  );
   const issues: Advisory[] = [];
   const scopes = new Map<string, Map<string, ActionRecord>>();
   for (const action of actions) {

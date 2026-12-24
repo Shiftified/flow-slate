@@ -1,5 +1,5 @@
 import { Button, Spinner } from '@fluentui/react-components';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Flow } from '../../../contracts/browsing.js';
@@ -50,20 +50,28 @@ export function DonorPicker({
   const backupsAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
   const sessionRef = useRef(0);
-  const flowRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
 
+  const [isOpen, setIsOpen] = useState(false);
   const [source, setSource] = useState<'flows' | 'local'>(connected ? 'flows' : 'local');
   const [selectedEnvId, setSelectedEnvId] = useState(environmentId);
   const [search, setSearch] = useState('');
-  const [flows, setFlows] = useState<Flow[]>([]);
-  const [loadingFlows, setLoadingFlows] = useState(false);
-  const [loadingFlowId, setLoadingFlowId] = useState<string | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState<{
+    kind: 'flow' | 'backup' | 'file';
+    id: string;
+  } | null>(null);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
-  const [loadingBackupId, setLoadingBackupId] = useState<string | null>(null);
   const [backupsError, setBackupsError] = useState<string | null>(null);
   const [actionView, setActionView] = useState<ActionListView | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  function cancelDetailRequest() {
+    detailRequestRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    setLoadingDetail(null);
+  }
 
   useEffect(() => {
     const element = dialog.current;
@@ -87,8 +95,26 @@ export function DonorPicker({
     };
   }, []);
 
+  useEffect(() => {
+    if (connected) return;
+    backupsAbortRef.current?.abort();
+    backupsAbortRef.current = null;
+    setLoadingBackups(false);
+    setBackups([]);
+    setBackupsError(null);
+    setLoadingDetail((current) => {
+      if (current && current.kind !== 'file') {
+        detailRequestRef.current += 1;
+        detailAbortRef.current?.abort();
+        detailAbortRef.current = null;
+        return null;
+      }
+      return current;
+    });
+  }, [connected]);
+
   const limitMiB = HTTP_LIMITS.definitionBytes / 1048576;
-  const detailBusy = loadingFlowId !== null || loadingBackupId !== null;
+  const detailBusy = loadingDetail !== null;
   const activeSource = connected ? source : 'local';
   const currentActionView = !connected && actionView?.origin === 'flows' ? null : actionView;
   const cachedEnvironments =
@@ -97,30 +123,13 @@ export function DonorPicker({
       owner,
     ])?.environments ?? [];
 
-  function loadFlowsForEnv(envId: string, currentSession: number) {
-    const reqId = ++flowRequestRef.current;
-    setLoadingFlows(true);
-    setFlows([]);
-    void queryClient
-      .ensureQueryData({
-        queryKey: ['flows', envId, owner],
-        queryFn: ({ signal }) => api.flows(envId, owner, signal),
-      })
-      .then((result) => {
-        if (sessionRef.current !== currentSession || flowRequestRef.current !== reqId) return;
-        setFlows(result.flows);
-        setLoadingFlows(false);
-      })
-      .catch((failure: unknown) => {
-        if (sessionRef.current !== currentSession || flowRequestRef.current !== reqId) return;
-        setLoadingFlows(false);
-        setError(
-          failure instanceof ApiFailure
-            ? t(`error.${failure.code}`, { limitMiB })
-            : t('error.EDITOR_FAILED'),
-        );
-      });
-  }
+  const flowsQuery = useQuery({
+    queryKey: ['flows', owner, selectedEnvId],
+    queryFn: ({ signal }) => api.flows(selectedEnvId, owner, signal),
+    enabled: isOpen && connected && activeSource === 'flows' && Boolean(selectedEnvId),
+  });
+  const flows = flowsQuery.data?.flows ?? [];
+  const loadingFlows = flowsQuery.isLoading;
 
   function open() {
     if (controller.busy || controller.document.capability === 'draft') return;
@@ -129,19 +138,17 @@ export function DonorPicker({
     returnFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     backupsAbortRef.current?.abort();
-    detailAbortRef.current?.abort();
+    cancelDetailRequest();
     setError(null);
     setBackupsError(null);
     setActionView(null);
-    setLoadingFlowId(null);
-    setLoadingBackupId(null);
     setSearch('');
     setSelectedEnvId(environmentId);
     setSource(connected ? 'flows' : 'local');
+    setIsOpen(true);
     if (fileInput.current) fileInput.current.value = '';
 
     if (connected) {
-      loadFlowsForEnv(environmentId, currentSession);
       const backupsAbort = new AbortController();
       backupsAbortRef.current = backupsAbort;
       setLoadingBackups(true);
@@ -164,9 +171,6 @@ export function DonorPicker({
         });
     } else {
       backupsAbortRef.current = null;
-      detailAbortRef.current = null;
-      setLoadingFlows(false);
-      setFlows([]);
       setLoadingBackups(false);
       setBackups([]);
     }
@@ -176,19 +180,26 @@ export function DonorPicker({
   async function selectFlow(flow: Flow) {
     if (controller.busy || detailBusy) return;
     const currentSession = sessionRef.current;
-    detailAbortRef.current?.abort();
+    cancelDetailRequest();
+    const reqId = detailRequestRef.current;
     const abort = new AbortController();
     detailAbortRef.current = abort;
-    setLoadingFlowId(flow.id);
+    setLoadingDetail({ kind: 'flow', id: flow.id });
     setError(null);
     try {
       const result = await api.donorActions(
         { account: owner, environmentId: selectedEnvId, flowId: flow.id },
         abort.signal,
       );
-      if (sessionRef.current !== currentSession || abort.signal.aborted || !dialog.current?.open)
+      if (
+        detailRequestRef.current !== reqId ||
+        sessionRef.current !== currentSession ||
+        abort.signal.aborted ||
+        !dialog.current?.open
+      )
         return;
-      setLoadingFlowId(null);
+      detailAbortRef.current = null;
+      setLoadingDetail(null);
       setActionView({
         origin: 'flows',
         sourceLabel: flow.name || t('browse.unnamed'),
@@ -196,8 +207,15 @@ export function DonorPicker({
         actions: result.actions,
       });
     } catch (failure) {
-      if (sessionRef.current !== currentSession || abort.signal.aborted) return;
-      setLoadingFlowId(null);
+      if (
+        detailRequestRef.current !== reqId ||
+        sessionRef.current !== currentSession ||
+        abort.signal.aborted ||
+        !dialog.current?.open
+      )
+        return;
+      detailAbortRef.current = null;
+      setLoadingDetail(null);
       setError(
         failure instanceof ApiFailure
           ? t(`error.${failure.code}`, { limitMiB })
@@ -207,21 +225,37 @@ export function DonorPicker({
   }
 
   async function handleFileChange(file: File | undefined) {
-    if (!file) return;
+    if (!file || controller.busy) return;
+    const currentSession = sessionRef.current;
+    cancelDetailRequest();
+    const reqId = detailRequestRef.current;
     setError(null);
     if (file.size > HTTP_LIMITS.definitionBytes) {
       setError(t('error.REQUEST_TOO_LARGE', { limitMiB }));
       return;
     }
-    const currentSession = sessionRef.current;
+    setLoadingDetail({ kind: 'file', id: file.name });
     let raw: string;
     try {
       raw = await file.text();
     } catch {
-      if (sessionRef.current === currentSession) setError(t('error.INVALID_JSON'));
+      if (
+        detailRequestRef.current === reqId &&
+        sessionRef.current === currentSession &&
+        dialog.current?.open
+      ) {
+        setLoadingDetail(null);
+        setError(t('error.INVALID_JSON'));
+      }
       return;
     }
-    if (sessionRef.current !== currentSession || !dialog.current?.open) return;
+    if (
+      detailRequestRef.current !== reqId ||
+      sessionRef.current !== currentSession ||
+      !dialog.current?.open
+    )
+      return;
+    setLoadingDetail(null);
     if (new TextEncoder().encode(raw).byteLength > HTTP_LIMITS.definitionBytes) {
       setError(t('error.REQUEST_TOO_LARGE', { limitMiB }));
       return;
@@ -234,7 +268,7 @@ export function DonorPicker({
     setActionView({
       origin: 'local',
       sourceLabel: file.name,
-      keyPrefix: `file:${file.name}`,
+      keyPrefix: `file:${file.name}:${file.size}:${file.lastModified}`,
       actions: extractDonorActions(parsed.definition),
     });
   }
@@ -242,19 +276,26 @@ export function DonorPicker({
   async function selectBackup(entry: BackupEntry) {
     if (controller.busy || detailBusy) return;
     const currentSession = sessionRef.current;
-    detailAbortRef.current?.abort();
+    cancelDetailRequest();
+    const reqId = detailRequestRef.current;
     const abort = new AbortController();
     detailAbortRef.current = abort;
-    setLoadingBackupId(entry.id);
+    setLoadingDetail({ kind: 'backup', id: entry.id });
     setError(null);
     try {
       const result = await api.backup(
         { account: owner, environmentId, flowId, backupId: entry.id },
         abort.signal,
       );
-      if (sessionRef.current !== currentSession || abort.signal.aborted || !dialog.current?.open)
+      if (
+        detailRequestRef.current !== reqId ||
+        sessionRef.current !== currentSession ||
+        abort.signal.aborted ||
+        !dialog.current?.open
+      )
         return;
-      setLoadingBackupId(null);
+      detailAbortRef.current = null;
+      setLoadingDetail(null);
       const parsed = readDefinition(result.text);
       if (!parsed.ok) {
         setError(t(`error.${parsed.issue}`));
@@ -267,8 +308,15 @@ export function DonorPicker({
         actions: extractDonorActions(parsed.definition),
       });
     } catch (failure) {
-      if (sessionRef.current !== currentSession || abort.signal.aborted) return;
-      setLoadingBackupId(null);
+      if (
+        detailRequestRef.current !== reqId ||
+        sessionRef.current !== currentSession ||
+        abort.signal.aborted ||
+        !dialog.current?.open
+      )
+        return;
+      detailAbortRef.current = null;
+      setLoadingDetail(null);
       setError(
         failure instanceof ApiFailure
           ? t(`error.${failure.code}`, { limitMiB })
@@ -283,7 +331,13 @@ export function DonorPicker({
     if (!normalizedSearch) return true;
     return (flow.name || t('browse.unnamed')).toLowerCase().includes(normalizedSearch);
   });
-  const visibleError = error ?? (activeSource === 'local' ? backupsError : null);
+  const flowsError =
+    activeSource === 'flows' && flowsQuery.error
+      ? flowsQuery.error instanceof ApiFailure
+        ? t(`error.${flowsQuery.error.code}`, { limitMiB })
+        : t('error.EDITOR_FAILED')
+      : null;
+  const visibleError = error ?? (activeSource === 'local' ? backupsError : flowsError);
 
   return (
     <>
@@ -310,16 +364,14 @@ export function DonorPicker({
         }}
         onClose={() => {
           if (!dialog.current?.open) {
+            setIsOpen(false);
             sessionRef.current += 1;
             backupsAbortRef.current?.abort();
             backupsAbortRef.current = null;
-            detailAbortRef.current?.abort();
-            detailAbortRef.current = null;
+            cancelDetailRequest();
             setError(null);
             setBackupsError(null);
             setActionView(null);
-            setLoadingFlowId(null);
-            setLoadingBackupId(null);
             const target = returnFocus.current;
             returnFocus.current = null;
             if (target?.isConnected) target.focus();
@@ -350,8 +402,8 @@ export function DonorPicker({
               type="button"
               className="donor-picker-tab"
               aria-pressed={activeSource === 'flows'}
-              disabled={detailBusy}
               onClick={() => {
+                cancelDetailRequest();
                 setSource('flows');
                 setActionView(null);
                 setError(null);
@@ -363,8 +415,8 @@ export function DonorPicker({
               type="button"
               className="donor-picker-tab"
               aria-pressed={activeSource === 'local'}
-              disabled={detailBusy}
               onClick={() => {
+                cancelDetailRequest();
                 setSource('local');
                 setActionView(null);
                 setError(null);
@@ -383,6 +435,7 @@ export function DonorPicker({
                   appearance="subtle"
                   icon={<Icon name="back" />}
                   onClick={() => {
+                    cancelDetailRequest();
                     setError(null);
                     setActionView(null);
                   }}
@@ -452,9 +505,9 @@ export function DonorPicker({
                     disabled={detailBusy}
                     onChange={(event) => {
                       const nextEnvId = event.target.value;
+                      cancelDetailRequest();
                       setSelectedEnvId(nextEnvId);
                       setError(null);
-                      loadFlowsForEnv(nextEnvId, sessionRef.current);
                     }}
                   >
                     {cachedEnvironments.map((env) => (
@@ -493,7 +546,7 @@ export function DonorPicker({
                         <span className="donor-picker-item-name">
                           {flow.name || t('browse.unnamed')}
                         </span>
-                        {loadingFlowId === flow.id ? (
+                        {loadingDetail?.kind === 'flow' && loadingDetail.id === flow.id ? (
                           <Spinner size="tiny" />
                         ) : (
                           <Icon name="chevronRight" />
@@ -555,6 +608,8 @@ export function DonorPicker({
                               <Icon name="history" />
                               <span className="editor-import-backup-date">{formattedDate}</span>
                               <span className="editor-import-backup-size">{formattedSize}</span>
+                              {loadingDetail?.kind === 'backup' &&
+                                loadingDetail.id === entry.id && <Spinner size="tiny" />}
                             </button>
                           </li>
                         );
@@ -570,7 +625,7 @@ export function DonorPicker({
           {controller.rawDonors.length > 0 && (
             <Button
               appearance="subtle"
-              disabled={controller.busy || detailBusy}
+              disabled={controller.busy}
               onClick={() => controller.clearDonors()}
             >
               {t('donor.clearAll')}

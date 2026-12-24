@@ -494,6 +494,26 @@ test('extractDonorActions strips all parameter strings across nested containers 
           path: '/v2/Mail',
         },
       },
+      '003_ConnectionInstancePath': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
+            operationId: 'PostMessageToConversation',
+            connectionName: 'shared_teams_1',
+          },
+        },
+      },
+      '004_BadOperationSlug': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+            operationId: 'Post/SECRET_INSTANCE',
+            connectionName: 'shared_teams_1',
+          },
+        },
+      },
       '010_Scope': {
         type: 'Scope',
         actions: {
@@ -507,7 +527,8 @@ test('extractDonorActions strips all parameter strings across nested containers 
             limit: { count: 10, timeout: 'PT1H' },
             inputs: {
               host: {
-                apiId: ' /providers/Microsoft.PowerApps/apis/shared_sharepointonline ',
+                apiId:
+                  ' /subscriptions/12345678-1234-1234-1234-123456789abc/providers/Microsoft.PowerApps/apis/shared_sharepointonline/ ',
                 operationId: ' PostItem ',
                 connectionName: 'shared_sharepointonline_secret',
               },
@@ -630,6 +651,8 @@ test('extractDonorActions strips all parameter strings across nested containers 
   );
   assert.ok(!JSON.stringify(candidates).includes('contoso'));
   assert.ok(!JSON.stringify(candidates).includes('11111111'));
+  assert.ok(!JSON.stringify(candidates).includes('12345678'));
+  assert.ok(!JSON.stringify(candidates).includes('SECRET_INSTANCE'));
   assert.ok(!JSON.stringify(candidates).includes('secret'));
 
   assert.deepEqual(second, {
@@ -664,9 +687,32 @@ test('summarizeConnectionReferences and resolveDonorAttachments resolve Datavers
   assert.equal(connectorFromApiId(null), null);
   assert.equal(connectorFromApiId('   ///  '), null);
   assert.equal(
-    connectorFromApiId('/providers/Microsoft.PowerApps/apis/shared_teams/'),
+    connectorFromApiId(
+      '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
+    ),
+    null,
+  );
+  assert.equal(connectorFromApiId('/SECRET_INSTANCE/apis/shared_teams'), null);
+  assert.equal(connectorFromApiId('shared_teams'), null);
+  assert.equal(
+    connectorFromApiId(
+      ' /subscriptions/12345678-1234-1234-1234-123456789abc/providers/Microsoft.PowerApps/apis/shared_teams/ ',
+    ),
     'shared_teams',
   );
+  assert.equal(
+    connectorFromApiId('/providers/Microsoft.PowerApps/managedApis/shared_sharepointonline'),
+    'shared_sharepointonline',
+  );
+  assert.equal(
+    connectorFromApiId('/providers/Microsoft.Web/locations/japaneast/apis/shared_office365'),
+    'shared_office365',
+  );
+  assert.equal(
+    connectorFromApiId('/providers/Microsoft.Web/locations/westus-2/managedApis/shared_teams-v2.1'),
+    'shared_teams-v2.1',
+  );
+  assert.equal(connectorFromApiId('/apis/shared_teams'), 'shared_teams');
 
   const targetDefinition = {
     $schema: 'test',
@@ -719,6 +765,13 @@ test('summarizeConnectionReferences and resolveDonorAttachments resolve Datavers
     },
     shared_flowrp_secret_only: {
       connectionName: 'shared-secret-concrete-id-must-never-leak',
+    },
+    shared_connection_path_leak: {
+      api: {
+        name: '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
+        id: '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
+      },
+      id: '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
     },
     shared_mail_fallback: {
       connectionName: 'shared-office365-concrete-secret-instance',
@@ -830,7 +883,23 @@ test('buildPrompt leaves inactive/designer/rebase prompts byte-identical and ren
     },
   ];
 
-  for (const inactive of [undefined, null, []]) {
+  for (const inactive of [
+    undefined,
+    null,
+    [],
+    [
+      {
+        apiId: '/providers/Microsoft.PowerApps/apis/shared_teams/connections/SECRET_INSTANCE',
+        operationId: 'PostMessageToConversation',
+        connectionName: 'shared_teams_target',
+      },
+      {
+        apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+        operationId: 'Post/SECRET_OPERATION',
+        connectionName: 'shared_teams_target',
+      },
+    ],
+  ]) {
     assert.deepEqual(buildPrompt({ ...input, donorActions: inactive }), buildPrompt(input));
   }
   const designerFollowUp = {

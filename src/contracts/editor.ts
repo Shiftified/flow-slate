@@ -3,7 +3,7 @@ import { flowSchema, guidSchema } from './browsing.js';
 export const connectionReferenceSchema = z
   .object({
     connectionName: z.string().min(1),
-    connector: z.string().min(1),
+    connector: z.string().regex(/^[\w.-]+$/),
   })
   .strict();
 export const documentSchema = z
@@ -136,9 +136,13 @@ export const donorActionSchema = z
   .object({
     id: z.string().min(1),
     actionName: z.string().min(1),
-    connector: z.string().min(1),
-    apiId: z.string().min(1),
-    operationId: z.string().min(1),
+    connector: z.string().regex(/^[\w.-]+$/),
+    apiId: z
+      .string()
+      .regex(
+        /^(?:\/providers\/Microsoft\.(?:PowerApps|Web)(?:\/locations\/[\w-]+)?\/(?:managed)?apis\/[\w.-]+|\/apis\/[\w.-]+)$/i,
+      ),
+    operationId: z.string().regex(/^[\w.-]+$/),
     parameters: donorRecordSchema.optional(),
   })
   .strict();

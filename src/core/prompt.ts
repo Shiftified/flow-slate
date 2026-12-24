@@ -65,10 +65,26 @@ export type PromptInput = {
 };
 
 const OPEN_API_STEP_TYPE = /^OpenApiConnection(?:Webhook|Notification)?$/;
+const CONNECTOR_SLUG = /^[\w.-]+$/;
+const API_RESOURCE_PATH =
+  /^(?:\/subscriptions\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?(\/providers\/Microsoft\.(?:PowerApps|Web)(?:\/locations\/[\w-]+)?\/(?:managed)?apis\/([\w.-]+)|\/apis\/([\w.-]+))\/?$/i;
+
+function connectorSlug(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return CONNECTOR_SLUG.test(trimmed) ? trimmed : null;
+}
+
+function normalizeConnectorApiId(apiId: unknown): { apiId: string; connector: string } | null {
+  if (typeof apiId !== 'string') return null;
+  const match = API_RESOURCE_PATH.exec(apiId.trim());
+  const normalizedApiId = match?.[1];
+  const connector = match?.[2] ?? match?.[3];
+  return normalizedApiId && connector ? { apiId: normalizedApiId, connector } : null;
+}
 
 export function connectorFromApiId(apiId: unknown): string | null {
-  if (typeof apiId !== 'string') return null;
-  return apiId.trim().split('/').filter(Boolean).at(-1) ?? null;
+  return normalizeConnectorApiId(apiId)?.connector ?? null;
 }
 
 export function summarizeConnectionReferences(
@@ -101,7 +117,7 @@ export function summarizeConnectionReferences(
       if (!connectionName || seen.has(connectionName)) continue;
       const apiConnector =
         isRecord(entry) && isRecord(entry.api)
-          ? (connectorFromApiId(entry.api.name) ?? connectorFromApiId(entry.api.id))
+          ? (connectorSlug(entry.api.name) ?? connectorFromApiId(entry.api.id))
           : null;
       const connector =
         apiConnector ??
@@ -151,17 +167,16 @@ export function extractDonorActions(definition: FlowDefinition): DonorActionCand
     if (entry.type !== 'OpenApiConnection') return;
     if (!isRecord(entry.value.inputs) || !isRecord(entry.value.inputs.host)) return;
     const { host, parameters } = entry.value.inputs;
-    const apiId = typeof host.apiId === 'string' ? host.apiId.trim() : '';
-    const operationId = typeof host.operationId === 'string' ? host.operationId.trim() : '';
-    const connector = connectorFromApiId(apiId);
-    if (!apiId || !operationId || !connector) return;
+    const normalized = normalizeConnectorApiId(host.apiId);
+    const operationId = connectorSlug(host.operationId);
+    if (!normalized || !operationId) return;
     let count = 0;
     const nextToken = () => `__DONOR_${++count}__`;
     candidates.push({
       id: entry.pointer,
       actionName: entry.name,
-      connector,
-      apiId,
+      connector: normalized.connector,
+      apiId: normalized.apiId,
       operationId,
       ...(isRecord(parameters) ? { parameters: sanitizeDonorRecord(parameters, nextToken) } : {}),
     });
@@ -330,16 +345,34 @@ ${contracts.join('\n')}
 - The local app mechanically rejects any patch operation outside the locked path(s). If the request cannot be satisfied without editing outside the locked path(s), keep "patch" empty and begin "messageMarkdown" with NEEDS_INFORMATION: explaining which outer Scope or action needs to be unlocked.`;
 }
 
+function normalizeDonorTemplates(donors: readonly DonorActionTemplate[]): DonorActionTemplate[] {
+  const templates: DonorActionTemplate[] = [];
+  for (const donor of donors.slice(0, MAX_DONOR_ACTIONS)) {
+    const normalized = normalizeConnectorApiId(donor.apiId);
+    const operationId = connectorSlug(donor.operationId);
+    const connectionName =
+      typeof donor.connectionName === 'string' ? donor.connectionName.trim() : '';
+    if (!normalized || !operationId || !connectionName) continue;
+    templates.push({
+      apiId: normalized.apiId,
+      operationId,
+      connectionName,
+      ...(isRecord(donor.parameters) ? { parameters: donor.parameters } : {}),
+    });
+  }
+  return templates;
+}
+
 function donorShapeRules(donors: readonly DonorActionTemplate[]) {
   let count = 0;
   const nextToken = () => `__DONOR_${++count}__`;
-  const skeletons = donors.map((donor) => ({
+  const skeletons = normalizeDonorTemplates(donors).map((donor) => ({
     type: 'OpenApiConnection',
     inputs: {
       host: {
-        apiId: donor.apiId.trim(),
-        operationId: donor.operationId.trim(),
-        connectionName: donor.connectionName.trim(),
+        apiId: donor.apiId,
+        operationId: donor.operationId,
+        connectionName: donor.connectionName,
       },
       ...(isRecord(donor.parameters)
         ? { parameters: sanitizeDonorRecord(donor.parameters, nextToken) }
@@ -471,9 +504,9 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
   if (activeScopeLock) sections.push(scopeLockRules(activeScopeLock));
   const activeDonors =
     !isRebase && input.donorActions && input.donorActions.length > 0
-      ? input.donorActions.slice(0, MAX_DONOR_ACTIONS)
-      : null;
-  if (activeDonors) sections.push(donorShapeRules(activeDonors));
+      ? normalizeDonorTemplates(input.donorActions)
+      : [];
+  if (activeDonors.length > 0) sections.push(donorShapeRules(activeDonors));
   if (diagnostics.length) sections.push(analysis(diagnostics, attachmentFilename));
   if (followUp?.kind === 'rebase' && !attachmentFilename) {
     sections.push(

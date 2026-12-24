@@ -51,7 +51,8 @@ const rowSchema = z.object({
   '@odata.etag': z.string().regex(/^(?:W\/)?"[^"\r\n]+"$/),
 });
 const MAX_IDLE_HELD = 32;
-type Remote = Pick<FlowDocument, 'state' | 'modifiedOn' | 'connectionReferences'> & {
+type Remote = Pick<FlowDocument, 'state' | 'modifiedOn'> & {
+  connectionReferences: NonNullable<FlowDocument['connectionReferences']>;
   name: string;
   clientData: Record<string, unknown> & { properties: Record<string, unknown> };
   text: string;
@@ -61,10 +62,9 @@ type Remote = Pick<FlowDocument, 'state' | 'modifiedOn' | 'connectionReferences'
 
 function withConnectionReferences(
   document: FlowDocument,
-  connectionReferences: FlowDocument['connectionReferences'],
+  connectionReferences: NonNullable<FlowDocument['connectionReferences']>,
 ): FlowDocument {
-  const { connectionReferences: _, ...rest } = document;
-  return connectionReferences?.length ? { ...rest, connectionReferences } : rest;
+  return { ...document, connectionReferences };
 }
 type Held = {
   owner: string;
@@ -229,7 +229,7 @@ export function createDocuments({
     );
     return {
       ...remote,
-      ...(connectionReferences.length ? { connectionReferences } : {}),
+      connectionReferences,
       text: JSON.stringify(definition, null, 2),
     };
   }
@@ -403,7 +403,7 @@ export function createDocuments({
       name: before.name,
       state: detail.state,
       modifiedOn: detail.modifiedOn,
-      ...(connectionReferences.length ? { connectionReferences } : {}),
+      connectionReferences,
       text: before.text,
       pendingText: attempt?.submitted ?? null,
       capability: canWriteFlowRp(listed, detail) ? 'writable' : 'local',
@@ -448,9 +448,7 @@ export function createDocuments({
         name: remote.name,
         state: remote.state,
         modifiedOn: remote.modifiedOn,
-        ...(remote.connectionReferences
-          ? { connectionReferences: remote.connectionReferences }
-          : {}),
+        connectionReferences: remote.connectionReferences,
         text: remote.text,
         pendingText: null,
         capability: remote.capability,

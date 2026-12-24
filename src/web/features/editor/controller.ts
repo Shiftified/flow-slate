@@ -259,6 +259,9 @@ export class EditorController {
   get donorsReady() {
     return this.donorAttachments.every((item) => item.status === 'ready');
   }
+  get canGenerateFollowUp(): boolean {
+    return !this.busy && this.valid && (this.activeRebase || this.donorsReady);
+  }
   get rawDonors(): readonly AttachedDonor[] {
     return this.donors;
   }
@@ -268,7 +271,10 @@ export class EditorController {
   private invalidateDonorPrompt() {
     this.sentPrompt = null;
     this.lastAttachment = null;
-    if (this.error === 'PATCH_DONOR_PLACEHOLDER') this.clearHandoff();
+    if (this.handoff.kind === 'prompt') {
+      this.restoreDraft();
+      this.clearHandoff();
+    }
   }
   toggleDonor(donor: Omit<AttachedDonor, 'selectedConnectionName'>) {
     if (this.busy || this.document.capability === 'draft') return;

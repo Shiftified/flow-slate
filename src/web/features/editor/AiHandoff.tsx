@@ -480,6 +480,7 @@ export function AiHandoff({
             className="answer-question"
             onSubmit={(event) => {
               event.preventDefault();
+              if (!controller.canGenerateFollowUp) return;
               if (reply.current?.value.trim()) generate();
               else reply.current?.focus();
             }}
@@ -499,7 +500,7 @@ export function AiHandoff({
             <Button
               appearance="primary"
               icon={<Icon name="copy" />}
-              disabled={disabled}
+              disabled={disabled || !controller.canGenerateFollowUp}
               type="submit"
             >
               {t('handoff.copyReply')}
@@ -526,7 +527,7 @@ export function AiHandoff({
           <Button
             appearance="primary"
             icon={<Icon name="copy" />}
-            disabled={disabled}
+            disabled={disabled || !controller.canGenerateFollowUp}
             onClick={() => generate()}
           >
             {t(state.kind === 'repair' ? 'editor.retry' : 'handoff.refresh')}
