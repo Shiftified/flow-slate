@@ -159,6 +159,25 @@ export const en = {
   'editor.exportCopy': 'Copy JSON',
   'editor.exportCopied': 'JSON copied.',
   'editor.exportCopyManual': 'Couldn’t access the clipboard. Copy the selected text manually.',
+  'editor.import': 'Load from local…',
+  'editor.importTitle': 'Load from local',
+  'editor.importNotice':
+    'Loaded content applies only to the modified definition and is never uploaded automatically.',
+  'editor.importFileSection': 'Saved JSON',
+  'editor.importFileHint': 'Automatically detects JSON saved from FlowSlate and backup JSON files.',
+  'editor.importChooseFile': 'Choose JSON file…',
+  'editor.importBackupsSection': 'Pre-upload backups',
+  'editor.importBackupsEmpty': 'No backups for this flow yet.',
+  'editor.importDirtyTitle': 'You have unsaved edits',
+  'editor.importDirtyPrompt': 'Loading will replace your current edits. Save your JSON first?',
+  'editor.importSaveAndLoad': 'Save JSON and load',
+  'editor.importDiscardAndLoad': 'Discard and load',
+  'editor.liveDiffNotice':
+    'Differs from the current live definition. To avoid overwriting newer remote changes, upload stays paused until you compare and merge or confirm the live base.',
+  'editor.liveDiffReadOnlyNotice': 'Differs from the current live definition.',
+  'editor.compareLive': 'Compare with live',
+  'editor.adoptLiveBase': 'Use current live as base',
+  'editor.uploadBasePending': 'Review the diff against live and confirm the base before uploading.',
   'editor.undo': 'Undo',
   'editor.redo': 'Redo',
   'editor.loadUnavailable': 'Couldn’t load the flow from Microsoft.',
@@ -274,6 +293,7 @@ export const en = {
   'editor.reconcile': 'Check upload result',
   'editor.acknowledgeProviderUnchanged': 'I verified the changes aren’t there',
   'save.compareEdits': 'Compare original and edited JSON',
+  'save.rebaseAi': 'Merge with AI (rebase)',
   'save.fix': 'Copy fix request',
   'save.designer': 'Ask for Designer steps',
   'save.fixCopied': 'Fix request copied',
@@ -304,6 +324,8 @@ export const en = {
   'error.REMOTE_DRIFT': 'This flow was changed elsewhere. Save your JSON, then reload.',
   'error.BACKUP_FAILED':
     'Couldn’t save a backup before uploading. Check your disk space and folder write permissions.',
+  'error.BACKUP_FLOW_MISMATCH':
+    'This backup belongs to another flow. Choose a backup for the currently open flow.',
   'error.UPLOAD_PENDING':
     'The last upload result isn’t confirmed yet. Select “Check upload result.”',
   'error.PATCH_INVALID': 'Invalid response format. Paste the full JSON Patch response.',

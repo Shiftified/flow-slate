@@ -13,7 +13,8 @@ export type PromptFollowUp =
       provider: 'dataverse' | 'flowrp';
       error: string;
       previousResponse?: string;
-    };
+    }
+  | { kind: 'rebase'; provider: 'dataverse' | 'flowrp'; liveDefinition: object };
 
 export type PromptInput = {
   flowName: string;
@@ -35,12 +36,14 @@ export function flowFileStem(flowName: string): string {
   );
 }
 
-function patchRules(hash: string, language: string, attachmentFilename?: string) {
+function patchRules(hash: string, language: string, attachmentFilename?: string, isRebase = false) {
   const contractLead = attachmentFilename
     ? `Missing-attachment exception: if the file "${attachmentFilename}" is not attached or its JSON contents cannot be read, do NOT output a JSON code block. Reply only in plain text in the user's language (use ${language} if unclear), telling them that "${attachmentFilename}" was downloaded automatically when this prompt was copied and asking them to attach that file and send the message again.\nOnce "${attachmentFilename}" is attached and readable, return exactly one fenced JSON code block and no prose outside it. Every response must contain:`
     : 'Return exactly one fenced JSON code block and no prose outside it. Every response must contain:';
   const sourceBehavior = attachmentFilename
-    ? `- CURRENT_DEFINITION_JSON is supplied in the attached UTF-8 text file "${attachmentFilename}". It was parsed and formatted by the local app immediately before this prompt was copied, so it is valid JSON.\n- Treat the attached file "${attachmentFilename}" as the sole authoritative source for CURRENT_DEFINITION_JSON. Never guess the flow structure if the file is missing or unreadable; follow the OUTPUT CONTRACT missing-attachment exception instead.`
+    ? isRebase
+      ? `- Both definitions are supplied in the attached UTF-8 JSON file "${attachmentFilename}" as {"latestLiveDefinitionTheirs": ..., "currentEditedDefinitionOurs": ...}. It was parsed and formatted by the local app immediately before this prompt was copied.\n- Treat "latestLiveDefinitionTheirs" as LATEST_LIVE_DEFINITION_JSON (THEIRS) and "currentEditedDefinitionOurs" as CURRENT_DEFINITION_JSON (OURS, the JSON Patch root matching BASE_SHA256 ${hash}). Never guess either structure if the file is missing or unreadable; follow the OUTPUT CONTRACT missing-attachment exception instead.`
+      : `- CURRENT_DEFINITION_JSON is supplied in the attached UTF-8 text file "${attachmentFilename}". It was parsed and formatted by the local app immediately before this prompt was copied, so it is valid JSON.\n- Treat the attached file "${attachmentFilename}" as the sole authoritative source for CURRENT_DEFINITION_JSON. Never guess the flow structure if the file is missing or unreadable; follow the OUTPUT CONTRACT missing-attachment exception instead.`
     : "- CURRENT_DEFINITION_JSON was parsed successfully by the local app immediately before this prompt was copied. It is valid JSON.\n- The chat UI's Markdown rendering may visually turn HTML, URLs, or anchor strings inside the JSON into links or duplicated/malformed-looking HTML. That is a chat-rendering artifact, not source corruption. Ignore it. Never return NEEDS_INFORMATION or an empty patch merely because HTML/link text looks broken in the chat UI. Treat the source code block as authoritative.";
   return `OUTPUT CONTRACT
 ${contractLead}
@@ -149,8 +152,17 @@ const designerRules = `DESIGNER INSTRUCTION RULES
 - Do not return another JSON Patch or JSON code changes. This request is for human instructions only.
 - Do not invent tenant-specific facts. If a required screen or permission cannot be known, tell the user what to check.`;
 
+const rebaseRules = `REBASE / MERGE RULES
+- LATEST_LIVE_DEFINITION_JSON (THEIRS) is the current live flow definition in Power Automate.
+- CURRENT_DEFINITION_JSON (OURS) is the user's local edited definition in the editor and is the sole JSON Patch root matching BASE_SHA256.
+- Produce an RFC 6902 JSON Patch against CURRENT_DEFINITION_JSON (OURS) so the resulting definition integrates concurrent remote changes from LATEST_LIVE_DEFINITION_JSON (THEIRS) while preserving the user's intended local edits in OURS.
+- Preserve valid connection references, parameters.$connections, triggers, and unrelated fields from LATEST_LIVE_DEFINITION_JSON unless the user's local edits intentionally changed them.
+- If the same action, expression, or property was modified incompatibly in both THEIRS and OURS and cannot be safely reconciled without a user decision, keep "patch" empty and begin "messageMarkdown" with NEEDS_INFORMATION: describing the conflicting path and both versions.
+- In "messageMarkdown", concisely list which live changes from THEIRS were integrated and which local edits from OURS were preserved.`;
+
 function assemblePrompt(input: PromptInput, language: string, attachmentFilename?: string): string {
   const { hash, request, definition, diagnostics, followUp } = input;
+  const isRebase = followUp?.kind === 'rebase';
   const flow = `Flow: ${input.flowName.trim().replace(/\s+/g, ' ')}`;
   const user = `USER REQUEST\n${fence(request || '(No original request text was saved.)')}`;
   const sections = [flow];
@@ -169,6 +181,12 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
         editedDefinition,
       ].join('\n\n');
     }
+    case 'rebase':
+      sections.push(
+        'The live flow in Power Automate differs from the local edited definition. Rebase the local edits onto the latest live flow by returning an RFC 6902 JSON Patch against CURRENT_DEFINITION_JSON (OURS) that integrates LATEST_LIVE_DEFINITION_JSON (THEIRS) while keeping the intended local edits.',
+      );
+      if (request.trim()) sections.push(`ORIGINAL ${user}`);
+      break;
     case 'upload':
       sections.push(
         'The edited definition was not uploaded successfully. Diagnose the reported upload error and return a corrected JSON Patch for the current edited definition.',
@@ -192,14 +210,28 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
         user,
       );
   }
-  sections.push(patchRules(hash, language, attachmentFilename));
-  if (followUp) sections.push(followUp.kind === 'repair' ? repairRules : uploadRules);
+  sections.push(patchRules(hash, language, attachmentFilename, isRebase));
+  if (followUp)
+    sections.push(
+      followUp.kind === 'repair'
+        ? repairRules
+        : followUp.kind === 'rebase'
+          ? rebaseRules
+          : uploadRules,
+    );
   if (diagnostics.length) sections.push(analysis(diagnostics, attachmentFilename));
+  if (followUp?.kind === 'rebase' && !attachmentFilename) {
+    sections.push(
+      `LATEST_LIVE_DEFINITION_JSON (THEIRS)\n${fence(JSON.stringify(followUp.liveDefinition), 'json')}`,
+    );
+  }
   const currentDefinition = attachmentFilename
-    ? `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 text file "${attachmentFilename}" (pretty-printed JSON matching BASE_SHA256 ${hash}). Read the complete attached file as CURRENT_DEFINITION_JSON.`
+    ? isRebase
+      ? `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 JSON file "${attachmentFilename}". Read "latestLiveDefinitionTheirs" as LATEST_LIVE_DEFINITION_JSON (THEIRS) and "currentEditedDefinitionOurs" as CURRENT_DEFINITION_JSON (OURS, matching BASE_SHA256 ${hash}).`
+      : `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 text file "${attachmentFilename}" (pretty-printed JSON matching BASE_SHA256 ${hash}). Read the complete attached file as CURRENT_DEFINITION_JSON.`
     : `CURRENT_DEFINITION_JSON\n${fence(JSON.stringify(definition), 'json')}`;
   sections.push(`BASE_SHA256\n${hash}`, currentDefinition);
-  if (followUp?.previousResponse)
+  if (followUp && 'previousResponse' in followUp && followUp.previousResponse)
     sections.push(`PREVIOUS_RESPONSE\n${fence(followUp.previousResponse)}`);
   return sections.join('\n\n');
 }
@@ -214,8 +246,19 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       return { text: inlineText, attachment: null };
   }
   const filename = `FlowSlate-${flowFileStem(input.flowName)}-${input.hash.slice(0, 8)}.txt`;
+  const attachmentText =
+    input.followUp?.kind === 'rebase'
+      ? JSON.stringify(
+          {
+            latestLiveDefinitionTheirs: input.followUp.liveDefinition,
+            currentEditedDefinitionOurs: input.definition,
+          },
+          null,
+          2,
+        )
+      : JSON.stringify(input.definition, null, 2);
   return {
     text: assemblePrompt(input, language, filename),
-    attachment: { filename, text: JSON.stringify(input.definition, null, 2) },
+    attachment: { filename, text: attachmentText },
   };
 }

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectDefinition, readDefinition } from '../../.cache/node/core/definition.js';
+import {
+  inspectDefinition,
+  readDefinition,
+  readImportedDefinition,
+} from '../../.cache/node/core/definition.js';
 
 const base = { $schema: 'schema', contentVersion: '1.0.0.0', triggers: {}, actions: {} };
 for (const [text, issue] of [
@@ -45,3 +49,127 @@ test('inspection never returns a copy of the business document', () => {
   assert.equal(JSON.stringify(result).includes('private'), false);
   assert.equal(Object.hasOwn(result, 'definition'), false);
 });
+
+test('readImportedDefinition auto-detects raw FlowSlate JSON and preserves exact text and unknown fields', () => {
+  const raw = `  ${JSON.stringify(
+    {
+      ...base,
+      provider: 'flowrp',
+      clientdata: { custom: true },
+      extraRoot: { note: 'keep' },
+      actions: { Compose_1: { type: 'Compose', inputs: 'hi', customMeta: [1, 2] } },
+    },
+    null,
+    4,
+  )}\n`;
+  const result = readImportedDefinition(raw);
+  assert.equal(result.ok, true);
+  assert.equal(result.format, 'definition');
+  assert.equal(result.text, raw);
+  assert.deepEqual(result.definition, JSON.parse(raw));
+});
+
+test('readImportedDefinition unwraps Dataverse and Flow RP backups while ignoring wrapper metadata', () => {
+  const inner = {
+    ...base,
+    unknownField: { keep: 'inner' },
+    actions: { Send: { type: 'Compose', inputs: 'payload' } },
+  };
+  const dataverseBackup = JSON.stringify({
+    environment: 'https://other.crm.dynamics.com',
+    workflowId: '99999999-9999-9999-9999-999999999999',
+    etag: 'W/"42"',
+    clientdata: {
+      properties: {
+        definition: inner,
+        connectionReferences: { shared_teams: { connectionName: 'foreign-conn' } },
+      },
+    },
+  });
+  const dvResult = readImportedDefinition(dataverseBackup);
+  assert.deepEqual(dvResult, {
+    ok: true,
+    format: 'dataverse-backup',
+    text: JSON.stringify(inner, null, 2),
+    definition: inner,
+  });
+
+  const flowRpBackup = JSON.stringify({
+    provider: 'flowrp',
+    environment: 'Default-11111111-1111-1111-1111-111111111111',
+    workflowId: '88888888-8888-8888-8888-888888888888',
+    definition: inner,
+    connectionReferences: { shared_mail: { connectionName: 'foreign-mail' } },
+  });
+  const rpResult = readImportedDefinition(flowRpBackup);
+  assert.deepEqual(rpResult, {
+    ok: true,
+    format: 'flowrp-backup',
+    text: JSON.stringify(inner, null, 2),
+    definition: inner,
+  });
+});
+
+for (const [label, payload, issue] of [
+  ['invalid json', '{broken', 'INVALID_JSON'],
+  ['non-object root', '[]', 'INVALID_DEFINITION'],
+  [
+    'flowrp backup missing workflowId',
+    JSON.stringify({
+      provider: 'flowrp',
+      environment: 'env-1',
+      workflowId: '   ',
+      definition: base,
+    }),
+    'INVALID_DEFINITION',
+  ],
+  [
+    'flowrp backup carrying clientdata',
+    JSON.stringify({
+      provider: 'flowrp',
+      environment: 'env-1',
+      workflowId: 'wf-1',
+      clientdata: {},
+      definition: base,
+    }),
+    'INVALID_DEFINITION',
+  ],
+  [
+    'flowrp backup with broken inner containers',
+    JSON.stringify({
+      provider: 'flowrp',
+      environment: 'env-1',
+      workflowId: 'wf-1',
+      definition: { ...base, actions: [] },
+    }),
+    'INVALID_CONTAINERS',
+  ],
+  [
+    'dataverse backup missing environment',
+    JSON.stringify({
+      environment: '',
+      workflowId: 'wf-1',
+      clientdata: { properties: { definition: base } },
+    }),
+    'INVALID_DEFINITION',
+  ],
+  [
+    'dataverse backup missing clientdata.properties',
+    JSON.stringify({ environment: 'https://env.test', workflowId: 'wf-1', clientdata: {} }),
+    'INVALID_DEFINITION',
+  ],
+  [
+    'dataverse backup missing inner definition fields',
+    JSON.stringify({
+      environment: 'https://env.test',
+      workflowId: 'wf-1',
+      clientdata: { properties: { definition: {} } },
+    }),
+    'MISSING_DEFINITION_FIELDS',
+  ],
+  ['raw object missing definition fields', '{}', 'MISSING_DEFINITION_FIELDS'],
+]) {
+  test(`readImportedDefinition rejects ${label} with ${issue}`, () => {
+    assert.deepEqual(readImportedDefinition(payload), { ok: false, issue });
+  });
+}

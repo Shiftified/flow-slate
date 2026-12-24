@@ -13,6 +13,10 @@ export type FlowDefinition = Record<string, unknown> & {
 export type DefinitionResult =
   | { ok: true; text: string; definition: FlowDefinition }
   | { ok: false; issue: DefinitionIssue };
+export type ImportedDefinitionFormat = 'definition' | 'dataverse-backup' | 'flowrp-backup';
+export type ImportedDefinitionResult =
+  | { ok: true; format: ImportedDefinitionFormat; text: string; definition: FlowDefinition }
+  | { ok: false; issue: DefinitionIssue };
 export type InspectionResult =
   | { ok: true; summary: { triggers: number; actions: number } }
   | { ok: false; issue: DefinitionIssue };
@@ -115,4 +119,61 @@ export function inspectDefinition(text: string): InspectionResult {
       actions: Object.keys(result.definition.actions).length,
     },
   };
+}
+
+function hasNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function readImportedDefinition(text: string): ImportedDefinitionResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, issue: 'INVALID_JSON' };
+  }
+  if (!isRecord(value)) return { ok: false, issue: 'INVALID_DEFINITION' };
+  if (value.provider === 'flowrp' && !Object.hasOwn(value, '$schema')) {
+    if (
+      !hasNonEmptyString(value.environment) ||
+      !hasNonEmptyString(value.workflowId) ||
+      Object.hasOwn(value, 'clientdata')
+    )
+      return { ok: false, issue: 'INVALID_DEFINITION' };
+    const validated = validateDefinition(value.definition);
+    return validated.ok
+      ? {
+          ok: true,
+          format: 'flowrp-backup',
+          text: JSON.stringify(validated.definition, null, 2),
+          definition: validated.definition,
+        }
+      : validated;
+  }
+  if (
+    value.provider === undefined &&
+    Object.hasOwn(value, 'clientdata') &&
+    !Object.hasOwn(value, '$schema')
+  ) {
+    if (
+      !hasNonEmptyString(value.environment) ||
+      !hasNonEmptyString(value.workflowId) ||
+      !isRecord(value.clientdata) ||
+      !isRecord(value.clientdata.properties)
+    )
+      return { ok: false, issue: 'INVALID_DEFINITION' };
+    const validated = validateDefinition(value.clientdata.properties.definition);
+    return validated.ok
+      ? {
+          ok: true,
+          format: 'dataverse-backup',
+          text: JSON.stringify(validated.definition, null, 2),
+          definition: validated.definition,
+        }
+      : validated;
+  }
+  const validated = validateDefinition(value);
+  return validated.ok
+    ? { ok: true, format: 'definition', text, definition: validated.definition }
+    : validated;
 }

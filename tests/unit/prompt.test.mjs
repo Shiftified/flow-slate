@@ -242,3 +242,76 @@ test('attachment delivery omits inline JSON and formats attachment prompts acros
     }
   }
 });
+
+test('rebase prompt anchors BASE_SHA256 to OURS and supplies both THEIRS and OURS inline or in one attachment', () => {
+  const liveTheirs = {
+    triggers: { Manual: { type: 'Request', kind: 'Button' } },
+    actions: { Remote_Added: { type: 'Compose', inputs: 'from-live-theirs' } },
+  };
+  const editedOurs = {
+    triggers: { Manual: { type: 'Request', kind: 'Button' } },
+    actions: { Local_Edited: { type: 'Compose', inputs: 'from-local-ours' } },
+  };
+  const oursCompact = JSON.stringify(editedOurs);
+  const theirsCompact = JSON.stringify(liveTheirs);
+  const oursHash = createHash('sha256').update(oursCompact).digest('hex');
+  const theirsHash = createHash('sha256').update(theirsCompact).digest('hex');
+  assert.notEqual(oursHash, theirsHash);
+
+  const inlineResult = buildPrompt({
+    flowName: 'Approval Flow',
+    language: 'ja',
+    request: '',
+    definition: editedOurs,
+    hash: oursHash,
+    diagnostics: [],
+    followUp: { kind: 'rebase', provider: 'dataverse', liveDefinition: liveTheirs },
+  });
+  assert.equal(inlineResult.attachment, null);
+  assert.ok(inlineResult.text.includes(`"baseSha256":"${oursHash}"`));
+  assert.ok(inlineResult.text.includes(`BASE_SHA256\n${oursHash}`));
+  assert.ok(!inlineResult.text.includes(theirsHash));
+  assert.ok(inlineResult.text.includes('REBASE / MERGE RULES'));
+  assert.ok(
+    inlineResult.text.includes(
+      'Produce an RFC 6902 JSON Patch against CURRENT_DEFINITION_JSON (OURS)',
+    ),
+  );
+  assert.ok(!inlineResult.text.includes('ORIGINAL USER REQUEST'));
+  const theirsIndex = inlineResult.text.indexOf(
+    `LATEST_LIVE_DEFINITION_JSON (THEIRS)\n\`\`\`\`json\n${theirsCompact}\n\`\`\`\``,
+  );
+  const baseIndex = inlineResult.text.indexOf(`BASE_SHA256\n${oursHash}`);
+  const oursIndex = inlineResult.text.indexOf(
+    `CURRENT_DEFINITION_JSON\n\`\`\`\`json\n${oursCompact}\n\`\`\`\``,
+  );
+  assert.ok(theirsIndex > 0);
+  assert.ok(baseIndex > theirsIndex);
+  assert.ok(oursIndex > baseIndex);
+
+  const withRequest = buildPrompt({
+    flowName: 'Approval Flow',
+    language: 'en',
+    request: 'Keep local notification formatting',
+    definition: editedOurs,
+    hash: oursHash,
+    diagnostics: [],
+    delivery: 'attachment',
+    followUp: { kind: 'rebase', provider: 'flowrp', liveDefinition: liveTheirs },
+  });
+  const expectedFilename = `FlowSlate-Approval Flow-${oursHash.slice(0, 8)}.txt`;
+  assert.ok(withRequest.attachment);
+  assert.equal(withRequest.attachment.filename, expectedFilename);
+  assert.deepEqual(JSON.parse(withRequest.attachment.text), {
+    latestLiveDefinitionTheirs: liveTheirs,
+    currentEditedDefinitionOurs: editedOurs,
+  });
+  assert.ok(withRequest.text.includes('ORIGINAL USER REQUEST'));
+  assert.ok(withRequest.text.includes('Keep local notification formatting'));
+  assert.ok(!withRequest.text.includes('from-live-theirs'));
+  assert.ok(!withRequest.text.includes('from-local-ours'));
+  assert.ok(withRequest.text.includes(`"${expectedFilename}"`));
+  assert.ok(withRequest.text.includes('"latestLiveDefinitionTheirs"'));
+  assert.ok(withRequest.text.includes('"currentEditedDefinitionOurs"'));
+  assert.ok(withRequest.text.includes(`BASE_SHA256\n${oursHash}`));
+});

@@ -5,13 +5,18 @@ import {
   setupConfirmSchema,
   setupEmailSchema,
 } from '../contracts/browsing.js';
-import { loadDocumentSchema, reconcileSchema, uploadSchema } from '../contracts/editor.js';
+import {
+  backupIdSchema,
+  loadDocumentSchema,
+  reconcileSchema,
+  uploadSchema,
+} from '../contracts/editor.js';
 import { ROUTES } from '../contracts/protocol.js';
 import { createCli } from './auth/azure-cli.js';
 import { createSession } from './auth/session.js';
 import { loadTenant, saveTenant } from './auth/settings.js';
 import { AppError } from './errors.js';
-import { createDocuments, localBackup } from './microsoft/documents.js';
+import { createDocuments, localBackup, localBackupStore } from './microsoft/documents.js';
 import { localFlowRpAttempts } from './microsoft/flow-rp-attempts.js';
 import { createInventory } from './microsoft/inventory.js';
 import { createReader } from './microsoft/reads.js';
@@ -49,6 +54,12 @@ export function applicationRoutes(
     if (!value) throw new AppError('SESSION_CHANGED', 409);
     return value;
   };
+  const parseFlowId = (url: URL) => {
+    const rawFlowId = url.searchParams.get('flowId') ?? '';
+    return rawFlowId.startsWith('flowrp~')
+      ? `flowrp~${guidSchema.parse(rawFlowId.slice(7))}`
+      : guidSchema.parse(rawFlowId);
+  };
   return {
     ...(documents
       ? {
@@ -61,17 +72,31 @@ export function applicationRoutes(
           },
           [ROUTES.triggerSummary]: {
             method: 'GET' as const,
-            handle: (_: unknown, url: URL) => {
-              const rawFlowId = url.searchParams.get('flowId') ?? '';
-              const flowId = rawFlowId.startsWith('flowrp~')
-                ? `flowrp~${guidSchema.parse(rawFlowId.slice(7))}`
-                : guidSchema.parse(rawFlowId);
-              return documents.triggerSummary({
+            handle: (_: unknown, url: URL) =>
+              documents.triggerSummary({
                 account: expectedAccount(url),
                 environmentId: environmentId(url),
-                flowId,
-              });
-            },
+                flowId: parseFlowId(url),
+              }),
+          },
+          [ROUTES.backups]: {
+            method: 'GET' as const,
+            handle: (_: unknown, url: URL) =>
+              documents.listBackups({
+                account: expectedAccount(url),
+                environmentId: environmentId(url),
+                flowId: parseFlowId(url),
+              }),
+          },
+          [ROUTES.backup]: {
+            method: 'GET' as const,
+            handle: (_: unknown, url: URL) =>
+              documents.readBackup({
+                account: expectedAccount(url),
+                environmentId: environmentId(url),
+                flowId: parseFlowId(url),
+                backupId: backupIdSchema.parse(url.searchParams.get('backupId') ?? ''),
+              }),
           },
           [ROUTES.upload]: {
             method: 'POST' as const,
@@ -137,11 +162,13 @@ export async function createApplication(root: string) {
   });
   const reader = createReader();
   const inventory = createInventory(session, reader);
+  const backupDirectory = path.join(root, '.local/backups');
   const documents = createDocuments({
     session,
     inventory,
     reader,
-    backup: localBackup(path.join(root, '.local/backups')),
+    backup: localBackup(backupDirectory),
+    backupStore: localBackupStore(backupDirectory),
     flowRpAttempts: localFlowRpAttempts(path.join(root, '.local/pending-flow-rp')),
   });
   return applicationRoutes(session, inventory, documents);

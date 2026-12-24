@@ -158,6 +158,27 @@ export const ja = {
   'editor.exportCopied': 'JSONをコピーしました。',
   'editor.exportCopyManual':
     'クリップボードにコピーできませんでした。選択中のテキストを手動でコピーしてください。',
+  'editor.import': 'ローカルから読み込む…',
+  'editor.importTitle': 'ローカルから読み込む',
+  'editor.importNotice':
+    '読み込んだ内容は編集後の定義にのみ反映され、自動ではアップロードされません。',
+  'editor.importFileSection': '保存した JSON',
+  'editor.importFileHint':
+    'FlowSlate で保存した JSON とバックアップ JSON を自動判別して読み込みます。',
+  'editor.importChooseFile': 'JSONファイルを選択…',
+  'editor.importBackupsSection': 'アップロード前バックアップ',
+  'editor.importBackupsEmpty': 'このフローのバックアップはまだありません。',
+  'editor.importDirtyTitle': '未保存の変更があります',
+  'editor.importDirtyPrompt':
+    '現在の編集内容を上書きして読み込みます。読み込む前にJSONを保存しますか？',
+  'editor.importSaveAndLoad': 'JSONを保存して読み込む',
+  'editor.importDiscardAndLoad': '破棄して読み込む',
+  'editor.liveDiffNotice':
+    '現在のライブ定義と差分があります。無言での上書きを防ぐため、差分を確認して統合またはベースを確定するまでアップロードを保留しています。',
+  'editor.liveDiffReadOnlyNotice': '現在のライブ定義と差分があります。',
+  'editor.compareLive': 'ライブとの差分を比較',
+  'editor.adoptLiveBase': '現在のライブをベースにする',
+  'editor.uploadBasePending': 'ライブとの差分を確認してベースを確定するとアップロードできます。',
   'editor.undo': '元に戻す',
   'editor.redo': 'やり直す',
   'editor.loadUnavailable': 'Microsoft からフローを読み込めませんでした。',
@@ -277,6 +298,7 @@ export const ja = {
   'editor.reconcile': 'アップロード結果を確認',
   'editor.acknowledgeProviderUnchanged': '反映されていないことを確認済み',
   'save.compareEdits': '元の定義と編集内容を比較',
+  'save.rebaseAi': 'AIで統合（リベース）',
   'save.fix': '修正依頼をコピー',
   'save.designer': 'Designer での手順を依頼',
   'save.fixCopied': '修正依頼をコピーしました',
@@ -309,6 +331,8 @@ export const ja = {
   'error.REMOTE_DRIFT': 'フローが他で変更されました。JSONを保存してから再読み込みしてください。',
   'error.BACKUP_FAILED':
     '更新前のバックアップを保存できませんでした。空き容量とフォルダーの書き込み権限を確認してください。',
+  'error.BACKUP_FLOW_MISMATCH':
+    'このバックアップは別のフロー用です。現在開いているフローのバックアップを選んでください。',
   'error.UPLOAD_PENDING':
     '前回のアップロード結果が未確認です。「アップロード結果を確認」を実行してください。',
   'error.PATCH_INVALID':

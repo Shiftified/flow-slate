@@ -70,3 +70,17 @@ export function writeCapability(componentState: unknown): FlowDocument['capabili
   if (componentState === 1) return 'draft';
   return 'protected';
 }
+export const backupIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._-]{1,120}\.json$/)
+  .refine((value) => !value.includes('..'));
+export const backupEntrySchema = z
+  .object({
+    id: backupIdSchema,
+    savedAt: z.string().min(1),
+    size: z.number().int().nonnegative(),
+  })
+  .strict();
+export type BackupEntry = z.infer<typeof backupEntrySchema>;
+export const backupsSchema = z.object({ backups: z.array(backupEntrySchema) }).strict();
+export const backupContentSchema = z.object({ text: z.string() }).strict();

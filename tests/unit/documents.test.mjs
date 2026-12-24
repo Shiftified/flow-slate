@@ -9,7 +9,11 @@ import { ROUTES } from '../../.cache/node/contracts/protocol.js';
 import { applicationRoutes } from '../../.cache/node/server/application.js';
 import { createSession } from '../../.cache/node/server/auth/session.js';
 import { createHttpServer } from '../../.cache/node/server/http.js';
-import { createDocuments, localBackup } from '../../.cache/node/server/microsoft/documents.js';
+import {
+  createDocuments,
+  localBackup,
+  localBackupStore,
+} from '../../.cache/node/server/microsoft/documents.js';
 import { createReader } from '../../.cache/node/server/microsoft/reads.js';
 
 const tenant = '11111111-1111-1111-1111-111111111111';
@@ -714,4 +718,208 @@ test('real local HTTP trigger summary reads both Dataverse and Flow RP flows and
   );
   assert.equal(f.writes.length, 0);
   assert.equal(f.backups.length, 0);
+});
+
+test('real local HTTP backup routes list matching backups newest-first, reject cross-flow or traversal reads, and never mutate held sessions', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'FlowSlate backup store '));
+  t.after(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+  const missingDirectory = path.join(directory, 'backups');
+  const f = fixture();
+  const service = createDocuments({
+    session: f.session,
+    inventory: {
+      environment: () => ({ url: 'https://company.crm.dynamics.com' }),
+      flowRpEnvironmentId: (envId) => envId,
+    },
+    reader: createReader(
+      async () => Response.json({}),
+      async () => {},
+    ),
+    backup: localBackup(missingDirectory),
+    backupStore: localBackupStore(missingDirectory),
+  });
+  const server = createHttpServer({
+    webRoot: '.',
+    api: applicationRoutes(f.session, {}, f.service),
+  });
+  const backupServer = createHttpServer({
+    webRoot: '.',
+    api: applicationRoutes(
+      f.session,
+      {
+        environment: () => ({ url: 'https://company.crm.dynamics.com' }),
+        flowRpEnvironmentId: (envId) => envId,
+      },
+      {
+        ...f.service,
+        listBackups: service.listBackups,
+        readBackup: service.readBackup,
+      },
+    ),
+  });
+  server.close();
+  backupServer.listen(0, '127.0.0.1');
+  await once(backupServer, 'listening');
+  t.after(async () => {
+    backupServer.closeAllConnections();
+    await new Promise((resolve) => backupServer.close(resolve));
+  });
+  const origin = `http://127.0.0.1:${backupServer.address().port}`;
+  const getBackups = (params = {}) =>
+    fetch(
+      `${origin}${ROUTES.backups}?${new URLSearchParams({
+        account: owner,
+        environmentId: tenant,
+        flowId: id,
+        ...params,
+      })}`,
+    );
+  const getBackup = (backupId, params = {}) =>
+    fetch(
+      `${origin}${ROUTES.backup}?${new URLSearchParams({
+        account: owner,
+        environmentId: tenant,
+        flowId: id,
+        backupId,
+        ...params,
+      })}`,
+    );
+  const post = (route, body) =>
+    fetch(origin + route, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  const emptyResponse = await getBackups();
+  assert.equal(emptyResponse.status, 200);
+  assert.deepEqual(await emptyResponse.json(), { backups: [] });
+
+  await localBackup(missingDirectory)({});
+  await rm(path.join(missingDirectory, (await readdir(missingDirectory))[0]));
+
+  const olderDef = { ...definition, actions: { Action: { type: 'Compose', inputs: 'older-dv' } } };
+  const newerDef = { ...definition, actions: { Action: { type: 'Compose', inputs: 'newer-dv' } } };
+  const flowRpBackupDef = {
+    ...definition,
+    actions: { Action: { type: 'Compose', inputs: 'flowrp-backup' } },
+  };
+  const olderFile = '1700000001000-older.json';
+  const newerFile = '1700000009000-newer.json';
+  const otherFlowFile = '1700000009500-other-flow.json';
+  const flowRpFile = '1700000008000-flowrp.json';
+  const malformedFile = '1700000009999-malformed.json';
+
+  await writeFile(
+    path.join(missingDirectory, olderFile),
+    JSON.stringify({
+      environment: 'https://company.crm.dynamics.com',
+      workflowId: id.toUpperCase(),
+      etag: 'W/"old"',
+      clientdata: {
+        properties: {
+          definition: olderDef,
+          connectionReferences: { secretConn: { connectionName: 'do-not-expose' } },
+        },
+      },
+    }),
+  );
+  await writeFile(
+    path.join(missingDirectory, newerFile),
+    JSON.stringify({
+      environment: 'https://company.crm.dynamics.com',
+      workflowId: id,
+      etag: 'W/"new"',
+      clientdata: { properties: { definition: newerDef } },
+    }),
+  );
+  await writeFile(
+    path.join(missingDirectory, otherFlowFile),
+    JSON.stringify({
+      environment: 'https://company.crm.dynamics.com',
+      workflowId: '33333333-3333-3333-3333-333333333333',
+      etag: 'W/"other"',
+      clientdata: { properties: { definition } },
+    }),
+  );
+  await writeFile(
+    path.join(missingDirectory, flowRpFile),
+    JSON.stringify({
+      provider: 'flowrp',
+      environment: tenant,
+      workflowId: id,
+      definition: flowRpBackupDef,
+      connectionReferences: { secretRp: { connectionName: 'do-not-expose' } },
+    }),
+  );
+  await writeFile(path.join(missingDirectory, malformedFile), '{"not":"a-backup"}');
+  await writeFile(path.join(missingDirectory, 'ignore.txt'), 'not json');
+
+  const opened = await (
+    await post(ROUTES.document, { account: owner, environmentId: tenant, flowId: id })
+  ).json();
+
+  const dvListResponse = await getBackups();
+  assert.equal(dvListResponse.status, 200);
+  const dvList = await dvListResponse.json();
+  assert.deepEqual(
+    dvList.backups.map((entry) => ({ id: entry.id, savedAt: entry.savedAt })),
+    [
+      { id: newerFile, savedAt: new Date(1700000009000).toISOString() },
+      { id: olderFile, savedAt: new Date(1700000001000).toISOString() },
+    ],
+  );
+  assert.ok(dvList.backups.every((entry) => entry.size > 0));
+
+  const rpListResponse = await getBackups({ flowId: `flowrp~${id}` });
+  assert.equal(rpListResponse.status, 200);
+  const rpList = await rpListResponse.json();
+  assert.deepEqual(
+    rpList.backups.map((entry) => entry.id),
+    [flowRpFile],
+  );
+
+  const readOlderResponse = await getBackup(olderFile);
+  assert.equal(readOlderResponse.status, 200);
+  const readOlderBody = await readOlderResponse.text();
+  assert.doesNotMatch(readOlderBody, /do-not-expose|W\/"old"/);
+  assert.deepEqual(JSON.parse(JSON.parse(readOlderBody).text), olderDef);
+
+  const readRpResponse = await getBackup(flowRpFile, { flowId: `flowrp~${id}` });
+  assert.equal(readRpResponse.status, 200);
+  assert.deepEqual(JSON.parse((await readRpResponse.json()).text), flowRpBackupDef);
+
+  const mismatchFlow = await getBackup(otherFlowFile);
+  assert.equal(mismatchFlow.status, 409);
+  assert.deepEqual(await mismatchFlow.json(), { error: 'BACKUP_FLOW_MISMATCH' });
+
+  const mismatchProvider = await getBackup(flowRpFile);
+  assert.equal(mismatchProvider.status, 409);
+  assert.deepEqual(await mismatchProvider.json(), { error: 'BACKUP_FLOW_MISMATCH' });
+
+  for (const badId of ['../package.json', 'nested/file.json', 'bad..json', 'not-json.txt', '']) {
+    const badResponse = await getBackup(badId);
+    assert.equal(badResponse.status, 400, badId);
+    assert.deepEqual(await badResponse.json(), { error: 'REQUEST_INVALID' });
+  }
+
+  const missingBackup = await getBackup('1700000000000-missing.json');
+  assert.equal(missingBackup.status, 404);
+  assert.deepEqual(await missingBackup.json(), { error: 'NOT_FOUND' });
+
+  const wrongAccount = await getBackups({ account: `${tenant}:other@example.test` });
+  assert.equal(wrongAccount.status, 409);
+  assert.deepEqual(await wrongAccount.json(), { error: 'SESSION_CHANGED' });
+
+  const uploadAfterBackupRead = await post(ROUTES.upload, {
+    account: owner,
+    sessionId: opened.sessionId,
+    text: next,
+  });
+  assert.equal(uploadAfterBackupRead.status, 200);
+  assert.equal((await uploadAfterBackupRead.json()).outcome, 'verified');
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].options.headers['If-Match'], 'W/"1"');
 });

@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { guidSchema } from '../../contracts/browsing.js';
 import {
+  type BackupEntry,
+  backupIdSchema,
   canReportUnconfirmed,
   type FlowDocument,
   type UploadRejection,
   type UploadResult,
   writeCapability,
 } from '../../contracts/editor.js';
+import { HTTP_LIMITS } from '../../contracts/protocol.js';
 import {
   compareReadBackDefinition,
+  type FlowDefinition,
   isRecord,
   readDefinition,
   structurallyEqual,
@@ -70,12 +74,79 @@ type Held = {
   locked: boolean;
 };
 
+type BackupTarget = {
+  provider: 'dataverse' | 'flowrp';
+  environment: string;
+  workflowId: string;
+};
+
+function inspectBackupWrapper(
+  rawText: string,
+): ({ ok: true; definition: FlowDefinition } & BackupTarget) | { ok: false } {
+  let value: unknown;
+  try {
+    value = JSON.parse(rawText);
+  } catch {
+    return { ok: false };
+  }
+  if (
+    !isRecord(value) ||
+    Object.hasOwn(value, '$schema') ||
+    typeof value.environment !== 'string' ||
+    typeof value.workflowId !== 'string' ||
+    !value.environment.trim() ||
+    !value.workflowId.trim()
+  )
+    return { ok: false };
+  const environment = value.environment;
+  const workflowId = value.workflowId;
+  if (value.provider === 'flowrp') {
+    if (Object.hasOwn(value, 'clientdata')) return { ok: false };
+    const validated = validateDefinition(value.definition);
+    return validated.ok
+      ? {
+          ok: true,
+          provider: 'flowrp',
+          environment,
+          workflowId,
+          definition: validated.definition,
+        }
+      : { ok: false };
+  }
+  if (
+    value.provider === undefined &&
+    isRecord(value.clientdata) &&
+    isRecord(value.clientdata.properties)
+  ) {
+    const validated = validateDefinition(value.clientdata.properties.definition);
+    return validated.ok
+      ? {
+          ok: true,
+          provider: 'dataverse',
+          environment,
+          workflowId,
+          definition: validated.definition,
+        }
+      : { ok: false };
+  }
+  return { ok: false };
+}
+
+function matchesBackupTarget(parsed: BackupTarget, target: BackupTarget): boolean {
+  return (
+    parsed.provider === target.provider &&
+    parsed.environment === target.environment &&
+    parsed.workflowId.toLowerCase() === target.workflowId.toLowerCase()
+  );
+}
+
 export function createDocuments({
   session,
   inventory,
   reader,
   fetchImpl = fetch,
   backup,
+  backupStore,
   flowRpAttempts,
 }: {
   session: SessionService;
@@ -83,6 +154,7 @@ export function createDocuments({
   reader: Reader;
   fetchImpl?: typeof fetch;
   backup: (value: unknown) => Promise<void>;
+  backupStore?: ReturnType<typeof localBackupStore>;
   flowRpAttempts?: ReturnType<typeof localFlowRpAttempts>;
 }) {
   const held = new Map<string, Held>();
@@ -166,6 +238,74 @@ export function createDocuments({
       const id = guidSchema.parse(flowId);
       const { definition } = await readRow(environment.url, id, context);
       return { triggers: summarizeTriggers(definition) };
+    });
+  }
+  function backupTarget(
+    account: string,
+    environmentId: string,
+    flowId: string,
+    context: AuthContext,
+  ): BackupTarget {
+    if (context.owner !== account) throw new AppError('SESSION_CHANGED', 409);
+    const environment = inventory.environment(environmentId, context.owner);
+    if (flowId.startsWith('flowrp~')) {
+      const id = guidSchema.parse(flowId.slice(7));
+      return { provider: 'flowrp', environment: environmentId, workflowId: id };
+    }
+    const id = guidSchema.parse(flowId);
+    return { provider: 'dataverse', environment: environment.url, workflowId: id };
+  }
+  async function listBackups({
+    account,
+    environmentId,
+    flowId,
+  }: {
+    account: string;
+    environmentId: string;
+    flowId: string;
+  }): Promise<{ backups: BackupEntry[] }> {
+    return session.withSession(async (context) => {
+      const target = backupTarget(account, environmentId, flowId, context);
+      if (!backupStore) return { backups: [] };
+      const entries = await backupStore.list();
+      const backups: BackupEntry[] = [];
+      for (const entry of entries) {
+        let raw: string;
+        try {
+          raw = await backupStore.read(entry.id);
+        } catch (error) {
+          if (
+            error instanceof AppError &&
+            (error.code === 'NOT_FOUND' || error.code === 'REQUEST_TOO_LARGE')
+          )
+            continue;
+          throw error;
+        }
+        const inspected = inspectBackupWrapper(raw);
+        if (inspected.ok && matchesBackupTarget(inspected, target)) backups.push(entry);
+      }
+      return { backups };
+    });
+  }
+  async function readBackup({
+    account,
+    environmentId,
+    flowId,
+    backupId,
+  }: {
+    account: string;
+    environmentId: string;
+    flowId: string;
+    backupId: string;
+  }): Promise<{ text: string }> {
+    return session.withSession(async (context) => {
+      const target = backupTarget(account, environmentId, flowId, context);
+      if (!backupStore) throw new AppError('NOT_FOUND', 404);
+      const raw = await backupStore.read(backupId);
+      const inspected = inspectBackupWrapper(raw);
+      if (!inspected.ok) throw new AppError('DOCUMENT_INVALID');
+      if (!matchesBackupTarget(inspected, target)) throw new AppError('BACKUP_FLOW_MISMATCH', 409);
+      return { text: JSON.stringify(inspected.definition, null, 2) };
     });
   }
   function get(id: string, account: string, context: AuthContext): Held {
@@ -564,7 +704,69 @@ export function createDocuments({
         ? { outcome: result.outcome, document: result.document }
         : result;
     }, true);
-  return { load, triggerSummary, upload, reconcile, clearIdle };
+  return { load, triggerSummary, listBackups, readBackup, upload, reconcile, clearIdle };
+}
+export function localBackupStore(directory: string) {
+  return {
+    async list(): Promise<BackupEntry[]> {
+      let entries: import('node:fs').Dirent[];
+      try {
+        entries = await readdir(directory, { withFileTypes: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
+      const root = path.resolve(directory);
+      const items: { id: string; ms: number; size: number }[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !backupIdSchema.safeParse(entry.name).success) continue;
+        let info: Awaited<ReturnType<typeof stat>>;
+        try {
+          info = await stat(path.resolve(root, entry.name));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+        if (!info.isFile() || info.size > HTTP_LIMITS.definitionBytes) continue;
+        const match = /^(\d{10,15})-/.exec(entry.name);
+        const parsedMs = match ? Number(match[1]) : Number.NaN;
+        const fallbackMs = Math.trunc(info.mtimeMs);
+        const candidateMs = Number.isFinite(parsedMs) ? parsedMs : fallbackMs;
+        const ms = Number.isFinite(new Date(candidateMs).getTime()) ? candidateMs : fallbackMs;
+        items.push({ id: entry.name, ms, size: info.size });
+      }
+      items.sort((a, b) => b.ms - a.ms || b.id.localeCompare(a.id));
+      return items.map(({ id, ms, size }) => ({
+        id,
+        savedAt: new Date(ms).toISOString(),
+        size,
+      }));
+    },
+    async read(id: string): Promise<string> {
+      backupIdSchema.parse(id);
+      const root = path.resolve(directory);
+      const target = path.resolve(root, id);
+      if (path.dirname(target) !== root || path.basename(target) !== id)
+        throw new AppError('REQUEST_INVALID', 400);
+      let info: Awaited<ReturnType<typeof stat>>;
+      try {
+        info = await stat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          throw new AppError('NOT_FOUND', 404);
+        throw error;
+      }
+      if (!info.isFile()) throw new AppError('NOT_FOUND', 404);
+      if (info.size > HTTP_LIMITS.definitionBytes) throw new AppError('REQUEST_TOO_LARGE', 413);
+      try {
+        return await readFile(target, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          throw new AppError('NOT_FOUND', 404);
+        throw error;
+      }
+    },
+  };
 }
 export function localBackup(directory: string) {
   return async (value: unknown) => {

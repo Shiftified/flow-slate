@@ -17,6 +17,8 @@ export const ROUTES = {
   metadata: '/api/flows/metadata',
   triggerSummary: '/api/flows/trigger-summary',
   document: '/api/document',
+  backups: '/api/document/backups',
+  backup: '/api/document/backup',
   upload: '/api/document/upload',
   reconcile: '/api/document/reconcile',
 } as const;
@@ -47,6 +49,7 @@ export const TRANSPORT_ERRORS = [
   'FLOW_WRITE_PROTECTED',
   'REMOTE_DRIFT',
   'BACKUP_FAILED',
+  'BACKUP_FLOW_MISMATCH',
   'UPLOAD_PENDING',
 ] as const;
 export type TransportError = (typeof TRANSPORT_ERRORS)[number];
