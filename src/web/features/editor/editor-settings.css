@@ -2,7 +2,7 @@
   box-sizing: border-box;
   width: min(320px, calc(100vw - 24px));
   max-height: min(480px, calc(100dvh - 80px));
-  padding: 14px 16px 12px;
+  padding: 16px 16px 12px;
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--border-popover);
@@ -44,7 +44,7 @@
   inline-size: 16px;
   block-size: 16px;
   margin-inline-end: 4px;
-  accent-color: #0f6cbd;
+  accent-color: var(--accent);
 }
 .editor-settings-actions {
   display: flex;

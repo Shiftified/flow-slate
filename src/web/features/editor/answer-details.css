@@ -10,7 +10,7 @@
   padding: 4px 0;
 }
 .answer-details summary:hover {
-  color: #005a9e;
+  color: var(--link);
 }
 .answer-details svg {
   width: 16px;
@@ -50,5 +50,5 @@
   background: #f0f3f5;
 }
 .answer-markdown a {
-  color: #005a9e;
+  color: var(--link);
 }

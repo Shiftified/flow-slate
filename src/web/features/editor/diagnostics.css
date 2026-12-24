@@ -1,9 +1,9 @@
 .monaco-editor .flowslate-structure {
-  color: #005a9e;
+  color: var(--link);
   font-weight: 600;
 }
 
 .monaco-editor .flowslate-action {
-  color: #193c65;
+  color: #0c3b5e;
   font-weight: 700;
 }

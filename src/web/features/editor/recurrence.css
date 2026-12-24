@@ -10,7 +10,7 @@
 }
 .recurrence-source .fui-Button {
   min-height: 32px;
-  color: #005a9e;
+  color: var(--link);
   padding-inline: 8px;
   background: #f4f6f8;
 }
