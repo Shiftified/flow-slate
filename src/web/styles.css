@@ -84,7 +84,7 @@ body,
 .brand {
   gap: 8px;
   color: var(--ink);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   border-radius: var(--radius-control);
   padding-inline: 4px 8px;
@@ -262,7 +262,7 @@ select {
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   text-align: start;
   cursor: pointer;
 }
@@ -337,7 +337,7 @@ select {
 }
 .account-identity strong {
   display: block;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   margin-bottom: 2px;
 }
@@ -412,7 +412,7 @@ select {
 .exit-confirm {
   border-top: 1px solid #e7e7e7;
   padding: 12px 8px 8px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 .exit-confirm p {
@@ -468,7 +468,7 @@ select {
 }
 .app-stopped :where(h1) {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
 }
 .app-stopped p {
   margin: 0;
@@ -607,7 +607,7 @@ select:focus-visible {
   color: #516073;
 }
 .account-proposal {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -1196,7 +1196,7 @@ a:focus-visible {
   border-radius: var(--radius-surface);
   color: #694105;
   background: #fdf6e9;
-  font-size: 13px;
+  font-size: 14px;
   list-style: none;
 }
 .patch-review-notes :where(li) {
@@ -1224,7 +1224,7 @@ a:focus-visible {
   padding: 0 4px;
   color: #53606d;
   background: white;
-  font-size: 13px;
+  font-size: 14px;
 }
 .patch-review-search :where(svg) {
   width: 16px;
@@ -1342,7 +1342,7 @@ a:focus-visible {
 .patch-review-values pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.5;
 }
 .patch-review-values :where([data-side="before"] dt) span {
@@ -1412,11 +1412,11 @@ a:focus-visible {
 }
 .recurrence-form h2 {
   margin: 0 0 16px;
-  font-size: 18px;
+  font-size: 20px;
 }
 .recurrence-form p {
   color: #555;
-  font-size: 13px;
+  font-size: 14px;
   margin: 8px 0;
 }
 .recurrence-form p[role="status"] {
@@ -1478,7 +1478,7 @@ a:focus-visible {
   background: transparent;
   color: #37424b;
   font: inherit;
-  font-size: 22px;
+  font-size: 20px;
   width: 32px;
   height: 32px;
   cursor: pointer;
@@ -1542,7 +1542,7 @@ a:focus-visible {
   padding: 0 12px;
   border-radius: var(--radius-control);
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 14px;
   transition:
     background-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard);
@@ -1570,7 +1570,7 @@ a:focus-visible {
 }
 .account-identity > span:last-child {
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 12px;
 }
 @media (forced-colors: active) {
   .graph-mode :where(input:checked) + span {
@@ -1651,7 +1651,7 @@ a:focus-visible {
 }
 .graph-inspector-title strong {
   overflow-wrap: anywhere;
-  font-size: 15px;
+  font-size: 16px;
 }
 .graph-properties {
   display: grid;
@@ -1670,7 +1670,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   margin-block: 4px;
 }
@@ -1927,7 +1927,7 @@ a:focus-visible {
   border-radius: inherit;
   background: transparent;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 14px;
   text-overflow: ellipsis;
   cursor: pointer;
 }
@@ -2052,7 +2052,7 @@ a:focus-visible {
   align-items: center;
 }
 .browse-row-title strong {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -2079,7 +2079,7 @@ a:focus-visible {
   color: #64748b;
 }
 .type-tag {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
   background: var(--surface-muted);
@@ -2089,7 +2089,7 @@ a:focus-visible {
 }
 .browse-row .row-detail {
   margin-top: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
   background: var(--surface-muted);
@@ -2324,7 +2324,7 @@ a:focus-visible {
     min-width: 0;
     min-height: 44px;
     padding: 6px 8px;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.4;
     text-align: start;
   }
@@ -2339,7 +2339,7 @@ a:focus-visible {
   }
   .filter-count {
     flex-shrink: 0;
-    font-size: 11px;
+    font-size: 12px;
     border-radius: 999px;
     padding: 2px 6px;
     background: var(--accent-soft);
