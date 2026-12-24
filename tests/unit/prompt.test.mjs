@@ -315,3 +315,122 @@ test('rebase prompt anchors BASE_SHA256 to OURS and supplies both THEIRS and OUR
   assert.ok(withRequest.text.includes('"currentEditedDefinitionOurs"'));
   assert.ok(withRequest.text.includes(`BASE_SHA256\n${oursHash}`));
 });
+
+test('scopeLock keeps full JSON inline and in attachment, enforces suffixed local numbering, lists contracts, and leaves unlocked/designer/rebase prompts byte-identical', () => {
+  const sampleLock = {
+    targets: [
+      {
+        pointer: '/actions/040_Scope',
+        name: '040_Scope\nLine',
+        type: 'Scope',
+        isContainer: true,
+      },
+    ],
+    referencedOutputs: [
+      {
+        name: '042_Inner\r\nCalc',
+        pointer: '/actions/040_Scope/actions/042_Inner',
+        referencedBy: ['050_After\nStep', '060_Send'],
+      },
+    ],
+    sharedVariables: [
+      {
+        name: 'Total\nCount',
+        initializedInside: false,
+        referencedOutside: ['001_Init', '070_Report\r\nStep'],
+      },
+    ],
+    uncertainReferences: true,
+  };
+
+  for (const emptyLock of [undefined, null, { ...sampleLock, targets: [] }]) {
+    assert.deepEqual(buildPrompt({ ...input, scopeLock: emptyLock }), buildPrompt(input));
+  }
+  const designerFollowUp = {
+    kind: 'designer',
+    provider: 'dataverse',
+    error: 'InvalidTemplate',
+    previousResponse: 'old',
+  };
+  assert.deepEqual(
+    buildPrompt({ ...input, followUp: designerFollowUp, scopeLock: sampleLock }),
+    buildPrompt({ ...input, followUp: designerFollowUp }),
+  );
+  const rebaseFollowUp = {
+    kind: 'rebase',
+    provider: 'dataverse',
+    liveDefinition: { triggers: {}, actions: {} },
+  };
+  assert.deepEqual(
+    buildPrompt({ ...input, followUp: rebaseFollowUp, scopeLock: sampleLock }),
+    buildPrompt({ ...input, followUp: rebaseFollowUp }),
+  );
+
+  const prior = { error: 'PATCH_OUTSIDE_SCOPE', previousResponse: 'old answer' };
+  for (const followUp of [
+    undefined,
+    { kind: 'repair', ...prior },
+    { kind: 'upload', provider: 'dataverse', ...prior },
+  ]) {
+    const inlineLocked = buildPrompt({
+      ...input,
+      followUp,
+      scopeLock: sampleLock,
+      diagnostics: [
+        { code: 'VARIABLE_UNUSED', subject: 'X', path: '/actions/Send', message: 'unused' },
+      ],
+    });
+    assert.equal(inlineLocked.attachment, null);
+    assert.ok(
+      inlineLocked.text.includes(`CURRENT_DEFINITION_JSON\n\`\`\`\`\`json\n${compact}\n\`\`\`\`\``),
+    );
+    assert.doesNotMatch(
+      inlineLocked.text,
+      /insert, delete, or move any action or control, renumber the whole flow sequentially/,
+    );
+    assert.ok(
+      inlineLocked.text.includes(
+        '042a_<Verb>_<Meaning>, 042b_<Verb>_<Meaning> and update dependent references within the locked scope atomically.',
+      ),
+    );
+    assert.ok(inlineLocked.text.includes('TARGET SCOPE LOCK'));
+    assert.ok(inlineLocked.text.includes('- /actions/040_Scope (040_Scope Line, type: Scope)'));
+    assert.ok(inlineLocked.text.includes('SCOPE LOCK RULES'));
+    assert.ok(
+      inlineLocked.text.includes(
+        '- Action "042_Inner Calc" (/actions/040_Scope/actions/042_Inner) referenced outside by: 050_After Step, 060_Send',
+      ),
+    );
+    assert.ok(
+      inlineLocked.text.includes(
+        '- Variable "Total Count" shared across the lock boundary (outside: 001_Init, 070_Report Step)',
+      ),
+    );
+    assert.ok(
+      inlineLocked.text.includes(
+        '- Dynamic expression or variable references exist outside the locked scope; preserve existing inner action and variable names conservatively.',
+      ),
+    );
+    const lockIndex = inlineLocked.text.indexOf('TARGET SCOPE LOCK');
+    const analysisIndex = inlineLocked.text.indexOf('LOCAL_STATIC_ANALYSIS');
+    const baseIndex = inlineLocked.text.indexOf(`BASE_SHA256\n${input.hash}`);
+    assert.ok(lockIndex > 0 && lockIndex < analysisIndex && analysisIndex < baseIndex);
+  }
+
+  const isolatedAttachment = buildPrompt({
+    ...input,
+    delivery: 'attachment',
+    scopeLock: {
+      targets: [{ pointer: '/actions/Send', name: 'Send', type: 'Compose', isContainer: false }],
+      referencedOutputs: [],
+      sharedVariables: [],
+      uncertainReferences: false,
+    },
+  });
+  assert.equal(isolatedAttachment.attachment?.text, pretty);
+  assert.ok(
+    isolatedAttachment.text.includes(
+      '- No static outer references to inner action outputs or variables were detected; still keep the locked root key(s) and all paths outside the locked scope unchanged.',
+    ),
+  );
+});

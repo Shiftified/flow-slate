@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeCapability } from '../../.cache/node/contracts/editor.js';
 import { structurallyEqual } from '../../.cache/node/core/definition.js';
-import { applyAnswer, fence, parseAnswer } from '../../.cache/node/core/patch.js';
+import {
+  applyAnswer,
+  fence,
+  PATCH_ISSUES,
+  PatchError,
+  parseAnswer,
+} from '../../.cache/node/core/patch.js';
 
 const hash = 'a'.repeat(64);
 const source = {
@@ -123,4 +129,109 @@ test('only the exact numeric Published state allows upload; draft state locks ed
   assert.equal(writeCapability(1), 'draft');
   for (const value of [2, 3, null, undefined, '0', false, {}, 99])
     assert.equal(writeCapability(value), 'protected');
+});
+
+test('applyAnswer with lockedPointers enforces target scope boundaries without mutating source', () => {
+  assert.equal(
+    PATCH_ISSUES.indexOf('PATCH_OUTSIDE_SCOPE'),
+    PATCH_ISSUES.indexOf('PATCH_PATH_INVALID') + 1,
+  );
+  assert.equal(
+    PATCH_ISSUES.indexOf('PATCH_RESULT_INVALID'),
+    PATCH_ISSUES.indexOf('PATCH_OUTSIDE_SCOPE') + 1,
+  );
+
+  const scopedSource = {
+    $schema: 'test',
+    contentVersion: '1',
+    triggers: { Manual: { type: 'Request' } },
+    actions: {
+      '010_Scope': {
+        type: 'Scope',
+        actions: {
+          '011_Keep': { type: 'Compose', inputs: 'before' },
+          '012_Old': { type: 'Compose', inputs: 'remove-me' },
+        },
+      },
+      '010_Scope_Other': { type: 'Compose', inputs: 'outside-sibling' },
+      'a/b~c': { type: 'Compose', inputs: ['first'] },
+    },
+  };
+  const snapshot = structuredClone(scopedSource);
+  const lockedPointers = ['/actions/010_Scope', '/actions/a~1b~0c'];
+
+  const empty = applyAnswer(scopedSource, envelope([]), hash, { lockedPointers });
+  assert.deepEqual(empty.definition.actions['010_Scope_Other'].inputs, 'outside-sibling');
+
+  const updated = applyAnswer(
+    scopedSource,
+    envelope([
+      { op: 'replace', path: '/actions/010_Scope/actions/011_Keep/inputs', value: 'after' },
+      {
+        op: 'add',
+        path: '/actions/010_Scope/actions/011a_Inserted',
+        value: { type: 'Compose', inputs: 'local-suffix' },
+      },
+      { op: 'remove', path: '/actions/010_Scope/actions/012_Old' },
+      { op: 'replace', path: '/actions/a~1b~0c/inputs/0', value: 'escaped-ok' },
+    ]),
+    hash,
+    { lockedPointers },
+  );
+  assert.equal(updated.definition.actions['010_Scope'].actions['011_Keep'].inputs, 'after');
+  assert.equal(
+    updated.definition.actions['010_Scope'].actions['011a_Inserted'].inputs,
+    'local-suffix',
+  );
+  assert.equal(updated.definition.actions['010_Scope'].actions['012_Old'], undefined);
+  assert.deepEqual(updated.definition.actions['a/b~c'].inputs, ['escaped-ok']);
+
+  const replacedRoot = applyAnswer(
+    scopedSource,
+    envelope([
+      {
+        op: 'replace',
+        path: '/actions/010_Scope',
+        value: { type: 'Scope', actions: { '011_Replaced': { type: 'Compose', inputs: 'whole' } } },
+      },
+    ]),
+    hash,
+    { lockedPointers },
+  );
+  assert.equal(
+    replacedRoot.definition.actions['010_Scope'].actions['011_Replaced'].inputs,
+    'whole',
+  );
+
+  for (const [ops, rejectedPath] of [
+    [
+      [{ op: 'replace', path: '/actions/010_Scope_Other/inputs', value: 'collision' }],
+      '/actions/010_Scope_Other/inputs',
+    ],
+    [[{ op: 'remove', path: '/actions/010_Scope' }], '/actions/010_Scope'],
+    [[{ op: 'remove', path: '/actions/a~1b~0c' }], '/actions/a~1b~0c'],
+    [
+      [
+        { op: 'replace', path: '/actions/010_Scope/actions/011_Keep/inputs', value: 'in-scope' },
+        { op: 'add', path: '/actions/020_NewOutside', value: { type: 'Compose', inputs: 1 } },
+      ],
+      '/actions/020_NewOutside',
+    ],
+    [
+      [{ op: 'replace', path: '/triggers/Manual/type', value: 'Recurrence' }],
+      '/triggers/Manual/type',
+    ],
+    [[{ op: 'replace', path: '', value: scopedSource }], ''],
+  ]) {
+    assert.throws(
+      () => applyAnswer(scopedSource, envelope(ops), hash, { lockedPointers }),
+      (error) => {
+        assert.ok(error instanceof PatchError);
+        assert.equal(error.code, 'PATCH_OUTSIDE_SCOPE');
+        assert.equal(error.path, rejectedPath);
+        return true;
+      },
+    );
+    assert.deepEqual(scopedSource, snapshot);
+  }
 });

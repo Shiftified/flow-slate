@@ -1,3 +1,4 @@
+import type { ScopeLockContract } from './analysis.js';
 import { fence, MAX_PATCH_OPERATIONS } from './patch.js';
 
 export const PROMPT_INLINE_LIMIT = 16_000;
@@ -25,6 +26,7 @@ export type PromptInput = {
   diagnostics: readonly { code: string; subject: string; path: string; message: string }[];
   followUp?: PromptFollowUp;
   delivery?: PromptDeliveryMode;
+  scopeLock?: ScopeLockContract | null;
 };
 
 export function flowFileStem(flowName: string): string {
@@ -36,7 +38,13 @@ export function flowFileStem(flowName: string): string {
   );
 }
 
-function patchRules(hash: string, language: string, attachmentFilename?: string, isRebase = false) {
+function patchRules(
+  hash: string,
+  language: string,
+  attachmentFilename?: string,
+  isRebase = false,
+  hasScopeLock = false,
+) {
   const contractLead = attachmentFilename
     ? `Missing-attachment exception: if the file "${attachmentFilename}" is not attached or its JSON contents cannot be read, do NOT output a JSON code block. Reply only in plain text in the user's language (use ${language} if unclear), telling them that "${attachmentFilename}" was downloaded automatically when this prompt was copied and asking them to attach that file and send the message again.\nOnce "${attachmentFilename}" is attached and readable, return exactly one fenced JSON code block and no prose outside it. Every response must contain:`
     : 'Return exactly one fenced JSON code block and no prose outside it. Every response must contain:';
@@ -91,7 +99,11 @@ Naming
 - Assign numbers in logical top-to-bottom Designer reading order, continuing the same sequence through nested branches; nesting depth is represented by the flow structure itself.
 - Include Scope, Condition, Switch, loops, Compose, Terminate, and all other actions in the same sequence.
 - Example: 010_Scope_ProcessUsers, 011_Calc_HasUsers, 012_If_HasUsers, 013_Filter_TargetUsers, 014_ForEach_TargetUser, 015_Calc_NeedsUpdate, 016_If_NeedsUpdate, 017_Update_User, 018_Calc_Summary.
-- If you insert, delete, or move any action or control, renumber the whole flow sequentially and update every affected expression, action reference, and runAfter dependency atomically (see PATCH RULES 5 and 6).
+${
+  hasScopeLock
+    ? '- Because TARGET SCOPE LOCK is active below, do NOT renumber actions outside the locked scope. Keep all outer sequence numbers unchanged, and when inserting child actions inside a locked container, use local suffixed sequence identifiers such as 042a_<Verb>_<Meaning>, 042b_<Verb>_<Meaning> and update dependent references within the locked scope atomically.'
+    : '- If you insert, delete, or move any action or control, renumber the whole flow sequentially and update every affected expression, action reference, and runAfter dependency atomically (see PATCH RULES 5 and 6).'
+}
 - If you rename an action or control without inserting, deleting, or moving anything, preserve its existing sequence number, change only the verb/meaning portion of its name, and update every affected expression, action reference, and runAfter dependency atomically (see PATCH RULES 5 and 6).
 - If you do not insert, delete, move, or rename any action or control, preserve the existing names and sequence numbers and honor PATCH RULES 3.
 
@@ -108,6 +120,40 @@ PATCH RULES
 10. If you are unsure about Power Automate definition JSON syntax, action/property structure, or Workflow Definition Language details, consult https://context7.com/microsoftdocs/power-automate-docs before guessing. Use it as a reference, not as permission to invent tenant-specific IDs, schemas, connections, or business rules.
 11. Put the short plain-text audit summary in summary and the human-facing Markdown answer in messageMarkdown. Return exactly one fenced JSON code block.
 12. Use at most ${MAX_PATCH_OPERATIONS} operations. If renumbering would exceed the limit, replace the affected actions collection with all its updated contents, preserving every unrelated field. Never truncate the changes or omit dependent references.`;
+}
+
+function scopeLockRules(lock: ScopeLockContract) {
+  const clean = (value: string) => value.replace(/[\r\n]+/g, ' ');
+  const targets = lock.targets.map(
+    (target) => `- ${clean(target.pointer)} (${clean(target.name)}, type: ${clean(target.type)})`,
+  );
+  const contracts: string[] = [];
+  for (const output of lock.referencedOutputs)
+    contracts.push(
+      `- Action "${clean(output.name)}" (${clean(output.pointer)}) referenced outside by: ${output.referencedBy.map(clean).join(', ')}`,
+    );
+  for (const variable of lock.sharedVariables)
+    contracts.push(
+      `- Variable "${clean(variable.name)}" shared across the lock boundary (outside: ${variable.referencedOutside.map(clean).join(', ')})`,
+    );
+  if (lock.uncertainReferences)
+    contracts.push(
+      '- Dynamic expression or variable references exist outside the locked scope; preserve existing inner action and variable names conservatively.',
+    );
+  if (!contracts.length)
+    contracts.push(
+      '- No static outer references to inner action outputs or variables were detected; still keep the locked root key(s) and all paths outside the locked scope unchanged.',
+    );
+  return `TARGET SCOPE LOCK
+Editing is restricted to the locked target scope below while CURRENT_DEFINITION_JSON is supplied in full for context:
+${targets.join('\n')}
+
+SCOPE LOCK RULES
+- Every RFC 6902 patch operation path must stay inside the locked JSON Pointer path(s) listed above. Do not modify, add, remove, or renumber any trigger, parameter, or action outside the locked path(s), and do not remove or rename the locked root key(s) themselves.
+- When inserting actions inside a locked container, use local suffixed numbering (for example, 042a_Calc_Value, 042b_Set_Result) instead of renumbering the whole flow.
+- Cross-boundary contracts that outer actions depend on (do not break, delete, or rename):
+${contracts.join('\n')}
+- The local app mechanically rejects any patch operation outside the locked path(s). If the request cannot be satisfied without editing outside the locked path(s), keep "patch" empty and begin "messageMarkdown" with NEEDS_INFORMATION: explaining which outer Scope or action needs to be unlocked.`;
 }
 
 function analysis(findings: PromptInput['diagnostics'], attachmentFilename?: string) {
@@ -210,7 +256,9 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
         user,
       );
   }
-  sections.push(patchRules(hash, language, attachmentFilename, isRebase));
+  const activeScopeLock =
+    !isRebase && input.scopeLock && input.scopeLock.targets.length > 0 ? input.scopeLock : null;
+  sections.push(patchRules(hash, language, attachmentFilename, isRebase, activeScopeLock !== null));
   if (followUp)
     sections.push(
       followUp.kind === 'repair'
@@ -219,6 +267,7 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
           ? rebaseRules
           : uploadRules,
     );
+  if (activeScopeLock) sections.push(scopeLockRules(activeScopeLock));
   if (diagnostics.length) sections.push(analysis(diagnostics, attachmentFilename));
   if (followUp?.kind === 'rebase' && !attachmentFilename) {
     sections.push(

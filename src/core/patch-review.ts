@@ -3,8 +3,13 @@ import {
   type ActionPairs,
   type ActionRecord,
   type Analysis,
+  analyzeReachability,
   jsonPointer,
+  keptContainerBranches,
+  ownActionConfig,
   pairActions,
+  type ReachabilityReport,
+  scanActionUsage,
   scopePointer,
   siblingPointer,
   VARIABLE_WRITE_TYPES,
@@ -63,6 +68,7 @@ export type PatchReviewContext = {
   renames: ReviewRename[];
   notes: ReviewNote[];
   codepoints: ReadonlyMap<string, string>;
+  reachability: ReachabilityReport | null;
 };
 
 function connectionFields(snapshot: Analysis) {
@@ -975,6 +981,131 @@ function reviewCodepoints(
   return new Map([...found].map(([path, labels]) => [path, [...labels].join(', ')]));
 }
 
+function normalizedRunAfter({ value: { runAfter = {} } }: ActionRecord) {
+  if (!isRecord(runAfter)) return null;
+  const entries = new Map<string, string>();
+  for (const [name, statuses] of Object.entries(runAfter)) {
+    if (!isStringArray(statuses)) return null;
+    entries.set(
+      name,
+      JSON.stringify([...new Set(statuses.map((status) => status.toLowerCase()))].sort()),
+    );
+  }
+  return entries;
+}
+
+function sameRunAfter(pair: ActionPair, pairs: ActionPairs): boolean {
+  const left = normalizedRunAfter(pair.before);
+  const right = normalizedRunAfter(pair.after);
+  if (!left || !right || left.size !== right.size) return false;
+  return [...left].every(([name, statuses]) => {
+    const target = pairs.byBefore.get(siblingPointer(pair.before, name))?.after;
+    if (target)
+      return (
+        scopePointer(target) === scopePointer(pair.after) && right.get(target.name) === statuses
+      );
+    return right.get(name) === statuses;
+  });
+}
+
+function pairModified(
+  pair: ActionPair,
+  pairs: ActionPairs,
+  keptBranches: ReadonlySet<ActionPair | undefined>,
+): boolean {
+  if (pair.pureRename) return false;
+  if (!keptBranches.has(pair) || !sameRunAfter(pair, pairs)) return true;
+  const left = ownActionConfig(pair.before);
+  const right = ownActionConfig(pair.after);
+  return !structurallyEqual(left, right) && !pairs.equivalent(left, right);
+}
+
+const isTerminateAction = (action: ActionRecord) => /^Terminate$/i.test(action.type.trim());
+
+function detectTerminateChange(
+  before: Analysis,
+  after: Analysis,
+  pairs: ActionPairs,
+  keptBranches: ReadonlySet<ActionPair | undefined>,
+): boolean {
+  for (const action of before.actions) {
+    if (!pairs.byBefore.has(action.pointer) && isTerminateAction(action)) return true;
+  }
+  for (const action of after.actions) {
+    const pair = pairs.byAfter.get(action.pointer);
+    if (!pair) {
+      if (isTerminateAction(action)) return true;
+      continue;
+    }
+    if (
+      (isTerminateAction(pair.before) || isTerminateAction(pair.after)) &&
+      pairModified(pair, pairs, keptBranches)
+    )
+      return true;
+  }
+  return false;
+}
+
+export function hasTerminateChange(before: Analysis, after: Analysis): boolean {
+  const pairs = pairActions(before, after);
+  return detectTerminateChange(before, after, pairs, keptContainerBranches(before, pairs));
+}
+
+function buildReviewReachability(
+  before: Analysis,
+  after: Analysis,
+  pairs: ActionPairs,
+): ReachabilityReport | null {
+  const keptBranches = keptContainerBranches(before, pairs);
+  const terminateChanged = detectTerminateChange(before, after, pairs, keptBranches);
+
+  const beforeTriggers = before.definition.triggers;
+  const afterTriggers = after.definition.triggers;
+  const triggerNames = new Set([...Object.keys(beforeTriggers), ...Object.keys(afterTriggers)]);
+  const changedTriggers: string[] = [];
+  for (const name of triggerNames) {
+    const left = Object.hasOwn(beforeTriggers, name) ? beforeTriggers[name] : undefined;
+    const right = Object.hasOwn(afterTriggers, name) ? afterTriggers[name] : undefined;
+    if (!structurallyEqual(left, right) && !pairs.equivalent(left, right))
+      changedTriggers.push(jsonPointer(['triggers', name]));
+  }
+
+  const changedActions: string[] = [];
+  for (const action of after.actions) {
+    const pair = pairs.byAfter.get(action.pointer);
+    if (!pair || pairModified(pair, pairs, keptBranches)) changedActions.push(action.pointer);
+  }
+
+  const removedWrittenVariables = new Set<string>();
+  for (const action of before.actions) {
+    if (pairs.byBefore.has(action.pointer)) continue;
+    for (const variable of scanActionUsage(action).writtenVariables)
+      removedWrittenVariables.add(variable.toLowerCase());
+  }
+
+  if (
+    !changedActions.length &&
+    !changedTriggers.length &&
+    !removedWrittenVariables.size &&
+    !terminateChanged
+  )
+    return null;
+
+  const report = analyzeReachability(after, [...changedTriggers, ...changedActions], {
+    expandContainers: false,
+    seedVariables: removedWrittenVariables,
+    terminateChanged,
+  });
+  if (
+    !report.data.length &&
+    !report.controlOnly.length &&
+    !report.unreachable.length &&
+    !report.terminateChanged
+  )
+    return null;
+  return report;
+}
+
 export function reviewPatch(
   before: Analysis,
   after: Analysis,
@@ -1020,6 +1151,7 @@ export function reviewPatch(
       new Set(changes.map((change) => change.path)),
       pairs.equivalent,
     ),
+    reachability: buildReviewReachability(before, after, pairs),
   };
   return { changes, context };
 }
