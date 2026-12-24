@@ -2,6 +2,10 @@
 
 One npm package owns `src/core`, `src/contracts`, `src/server`, and `src/web`; no workspaces or parallel state stores. `scripts/architecture.mjs` enforces those import boundaries during checks.
 
+## Thai localization
+
+Before changing Thai text, including during automated edits, consult the [Thai localization guide](THAI-STYLE-GUIDE.md). Preserve reviewed wording, check quoted labels against the target UI version and keep unresolved terminology choices out of unrelated changes.
+
 ## Commands
 
 Use Node.js 22.12 or newer. Install the exact lock with `npm ci`, then install Chromium with `npx playwright install chromium`. `npm run verify` runs type/Biome/ownership checks, Node tests, production builds, the real ZIP extraction/staged-server check, and Playwright/axe browser journeys. A Linux pass does not establish Windows provisioning or real Microsoft access.
