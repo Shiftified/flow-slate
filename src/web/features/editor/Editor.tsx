@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router-dom';
+import { CHAT_PRESETS, customChatUrl } from '../../../contracts/ai-chat.js';
 import type { Account } from '../../../contracts/browsing.js';
 import type { SourceSpan } from '../../../core/analysis.js';
 import { ApiFailure, api } from '../../api/client.js';
@@ -21,6 +22,7 @@ import { EditorSettings } from './EditorSettings.js';
 import { EditorTool } from './EditorTool.js';
 import { Graph } from './Graph.js';
 import { downloadTextFile, JsonExport } from './JsonExport.js';
+import { LocalImport } from './LocalImport.js';
 import { PatchReview } from './PatchReview.js';
 import { readChat, readDisplay, saveDisplay } from './preferences.js';
 import { Recurrence } from './Recurrence.js';
@@ -145,6 +147,8 @@ export function Editor({ account }: { account: Account }) {
             download: (filename, text) => downloadTextFile(filename, text),
             upload: (id, text) => api.upload(owner, id, text),
             reconcile: (id, acknowledgeUnchanged) => api.reconcile(owner, id, acknowledgeUnchanged),
+            reloadLive: () =>
+              api.document(owner, environmentId, flowId, AbortSignal.timeout(15000)),
           },
           render,
         );
@@ -309,9 +313,18 @@ export function Editor({ account }: { account: Account }) {
     },
     [applyViewOptions, controller],
   );
-  const exportButton = (
-    <JsonExport key={`export-${controller?.document.sessionId}`} controller={controller} />
-  );
+  const chatPreset = CHAT_PRESETS.find((item) => item.id === chat.id);
+  const chatUrl = chat.id === 'custom' ? customChatUrl(chat.custom) : (chatPreset?.url ?? null);
+  const rebaseWithAi = () => {
+    if (!controller) return;
+    void controller.rebaseWithAi({
+      language: i18n.language,
+      url: chatUrl,
+      delivery: chat.delivery,
+      describeIssue: (issue) => t(`assist.${issue.code}`, { subject: issue.subject }),
+    });
+  };
+  const exportButton = <JsonExport key={`export-${controller?.viewId}`} controller={controller} />;
   const reloadButton = connected && (
     <EditorTool
       glyph="refresh"
@@ -369,7 +382,7 @@ export function Editor({ account }: { account: Account }) {
   });
   const uploadSection = controller && (
     <UploadSection
-      key={`upload-${controller.document.sessionId}`}
+      key={`upload-${controller.viewId}`}
       environmentName={environment?.name || environmentId}
       portalUrl={portalUrl}
       controller={controller}
@@ -379,6 +392,7 @@ export function Editor({ account }: { account: Account }) {
         applyViewOptions(true);
         view.current?.getModifiedEditor().focus();
       }}
+      onRebaseWithAi={rebaseWithAi}
       recoveryActions={
         <>
           {exportButton}
@@ -447,6 +461,14 @@ export function Editor({ account }: { account: Account }) {
             </Tooltip>
           )}
         </div>
+        <LocalImport
+          key={`import-${controller?.viewId}`}
+          controller={controller}
+          owner={owner}
+          environmentId={environmentId}
+          flowId={flowId}
+          connected={connected}
+        />
         {!controller?.needsReload && exportButton}
         <div className="editor-history-tools">
           <EditorTool
@@ -468,7 +490,7 @@ export function Editor({ account }: { account: Account }) {
         </div>
         {!controller?.needsReload && reloadButton}
         {controller && (
-          <div className="editor-analysis-tools" key={controller.document.sessionId}>
+          <div className="editor-analysis-tools" key={controller.viewId}>
             <Assistance controller={controller} reveal={(span) => revealSource('after', span)} />
             <Recurrence controller={controller} reveal={(span) => revealSource('after', span)} />
             <Graph controller={controller} reveal={revealSource} />
@@ -488,6 +510,55 @@ export function Editor({ account }: { account: Account }) {
       )}
       <div className="editor-layout">
         <div className="editor-document">
+          {controller?.requiresBaseConfirmation && (
+            <div className="editor-live-diff" role="status">
+              <p className="editor-live-diff-message">
+                <Icon name="branch" />
+                <span>
+                  {t(
+                    controller.document.capability === 'writable'
+                      ? 'editor.liveDiffNotice'
+                      : 'editor.liveDiffReadOnlyNotice',
+                  )}
+                </span>
+              </p>
+              <div className="editor-live-diff-actions">
+                <Button
+                  size="small"
+                  appearance="secondary"
+                  icon={<Icon name="compare" />}
+                  onClick={() => {
+                    applyViewOptions(true);
+                    view.current?.getModifiedEditor().focus();
+                  }}
+                >
+                  {t('editor.compareLive')}
+                </Button>
+                {controller.document.capability !== 'draft' && connected && (
+                  <Button
+                    size="small"
+                    appearance="secondary"
+                    icon={<Icon name="branch" />}
+                    disabled={controller.busy || !controller.valid}
+                    onClick={rebaseWithAi}
+                  >
+                    {t('save.rebaseAi')}
+                  </Button>
+                )}
+                {controller.document.capability === 'writable' && !controller.needsReload && (
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    icon={<Icon name="check" />}
+                    disabled={controller.busy || controller.writing || controller.uncertain}
+                    onClick={() => controller.adoptLiveBase()}
+                  >
+                    {t('editor.adoptLiveBase')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           {controller && controller.appliedLocations.length > 0 && (
             <AppliedPatchNavigation
               key={controller.modified.getVersionId()}
@@ -506,7 +577,7 @@ export function Editor({ account }: { account: Account }) {
             {!controller.valid && <p role="alert">{t('error.PATCH_RESULT_INVALID')}</p>}
             {controller.document.capability !== 'draft' && (
               <AiHandoff
-                key={controller.document.sessionId}
+                key={controller.viewId}
                 controller={controller}
                 chat={chat}
                 onChatChange={setChat}

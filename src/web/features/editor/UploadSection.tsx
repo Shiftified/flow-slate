@@ -56,6 +56,7 @@ export function UploadSection({
   delivery,
   recoveryActions,
   onCompareEdits,
+  onRebaseWithAi,
   environmentName,
   portalUrl,
 }: {
@@ -64,6 +65,7 @@ export function UploadSection({
   delivery: PromptDeliveryMode;
   recoveryActions: ReactNode;
   onCompareEdits: () => void;
+  onRebaseWithAi: () => void;
   environmentName: string;
   portalUrl: string;
 }) {
@@ -143,6 +145,12 @@ export function UploadSection({
           )}
         </div>
 
+        {!protectedFlow &&
+          uploadState === 'idle' &&
+          !writing &&
+          controller.requiresBaseConfirmation && (
+            <p className="upload-base-note">{t('editor.uploadBasePending')}</p>
+          )}
         {next !== 'retry' && uploadButton}
 
         {!recovery && showPortal && <PortalLink url={portalUrl} />}
@@ -221,6 +229,16 @@ export function UploadSection({
             </p>
           )}
           {next === 'retry' && uploadButton}
+          {next === 'compare' && connected && !protectedFlow && (
+            <Button
+              appearance="secondary"
+              icon={<Icon name="branch" />}
+              disabled={busy || !controller.valid}
+              onClick={onRebaseWithAi}
+            >
+              {t('save.rebaseAi')}
+            </Button>
+          )}
           {(next === 'compare' || next === 'reload') && (
             <div className="actions">{recoveryActions}</div>
           )}

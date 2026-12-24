@@ -2,7 +2,7 @@ import type { editor } from 'monaco-editor/editor/editor.api.js';
 import type { FlowDocument, UploadRejection, UploadResult } from '../../../contracts/editor.js';
 import type { TransportError } from '../../../contracts/protocol.js';
 import { type Advisory, analyzeDefinition, type SourceSpan } from '../../../core/analysis.js';
-import { structurallyEqual } from '../../../core/definition.js';
+import { readDefinition, structurallyEqual } from '../../../core/definition.js';
 import {
   AmbiguousAnswer,
   type AnswerChoice,
@@ -41,6 +41,7 @@ type Dependencies = {
   download: (filename: string, text: string) => void;
   upload: (id: string, text: string) => Promise<UploadResult>;
   reconcile: (id: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
+  reloadLive?: () => Promise<FlowDocument>;
 };
 type Explanation = Pick<PatchEnvelope, 'summary' | 'messageMarkdown'>;
 type Recovery = 'upload' | 'designer';
@@ -48,6 +49,7 @@ type Prompt = {
   kind: 'prompt';
   text: string;
   openUrl: string | null;
+  chatUrl?: string | null;
   copied: boolean;
   attachment: PromptAttachment | null;
   downloaded: boolean;
@@ -87,12 +89,15 @@ type Handoff = (
 ) & { choices?: readonly AnswerChoice[] };
 
 export class EditorController {
+  readonly viewId: string;
   handoff: Handoff = { kind: 'compose' };
   sentPrompt: SentPrompt | null = null;
   request = '';
   answer = '';
   busy = false;
   writing = false;
+  baseAnchored = true;
+  private activeRebase = false;
   uploadState: UploadResult['outcome'] | 'idle' | 'drift' | 'expired' | 'failed' = 'idle';
   uploadError: TransportError | null = null;
   rejection: UploadRejection | null = null;
@@ -141,6 +146,7 @@ export class EditorController {
     private deps: Dependencies,
     private changed: () => void,
   ) {
+    this.viewId = document.sessionId;
     this.initialVersionId = modified.getVersionId();
     if (document.pendingText !== null) {
       this.uploadState = 'unknown';
@@ -156,6 +162,10 @@ export class EditorController {
       if (['verified', 'unchanged', 'failed'].includes(this.uploadState)) {
         this.uploadState = 'idle';
         this.uploadError = null;
+      }
+      if (!this.dirty) {
+        this.baseAnchored = true;
+        this.activeRebase = false;
       }
       const hadReview = this.handoff.kind === 'review';
       this.clearHandoff('edited');
@@ -198,8 +208,12 @@ export class EditorController {
     this.cachedDirty = { original: before, modified: after, value };
     return value;
   }
+  get requiresBaseConfirmation(): boolean {
+    return !this.baseAnchored && this.dirty;
+  }
   get offerUpload() {
     return (
+      this.baseAnchored &&
       this.document.capability === 'writable' &&
       !this.uncertain &&
       !this.needsReload &&
@@ -290,6 +304,7 @@ export class EditorController {
     this.suspendedRequest = null;
   }
   editRequest(another = false) {
+    if (another) this.activeRebase = false;
     if (
       another &&
       (this.handoff.kind !== 'applied' || this.request === this.appliedRequest?.request)
@@ -301,6 +316,159 @@ export class EditorController {
     this.clearHandoff();
     this.answer = '';
     this.changed();
+  }
+  adoptLiveBase() {
+    if (
+      this.busy ||
+      this.writing ||
+      this.uncertain ||
+      this.needsReload ||
+      this.document.capability !== 'writable'
+    )
+      return;
+    this.baseAnchored = true;
+    this.activeRebase = false;
+    this.changed();
+  }
+  importDefinition(text: string) {
+    if (this.document.capability === 'draft' || this.writing || this.uploadState === 'unknown')
+      return Promise.resolve();
+    return this.run(async () => {
+      const parsed = readDefinition(text);
+      if (!parsed.ok) throw new PatchError('PATCH_RESULT_INVALID');
+      if (this.deps.reloadLive) {
+        try {
+          const fresh = await this.deps.reloadLive();
+          if (!this.alive) return;
+          if (fresh.pendingText !== null) {
+            this.document = fresh;
+            this.original.setValue(fresh.text);
+            this.uploadState = 'unknown';
+            this.uploadError = null;
+            this.rejection = null;
+            this.awaitingUploadRepair = false;
+            throw new ApiFailure('UPLOAD_PENDING');
+          }
+          this.document = fresh;
+          this.original.setValue(fresh.text);
+          this.uploadState = 'idle';
+          this.uploadError = null;
+          this.rejection = null;
+          this.awaitingUploadRepair = false;
+          if (fresh.capability === 'draft') return;
+        } catch (error) {
+          if (!this.alive) return;
+          if (error instanceof ApiFailure && error.code === 'UPLOAD_PENDING') throw error;
+          if (this.needsReload && this.uploadState !== 'expired') throw error;
+        }
+      }
+      if (this.modified.getValue() !== text) {
+        this.modified.pushStackElement();
+        this.modified.pushEditOperations(
+          [],
+          [{ range: this.modified.getFullModelRange(), text }],
+          () => null,
+        );
+        this.modified.pushStackElement();
+      } else {
+        this.clearHandoff('edited');
+      }
+      this.activeRebase = false;
+      this.baseAnchored = this.uploadState === 'expired' || this.needsReload ? false : !this.dirty;
+    });
+  }
+  rebaseWithAi({
+    language,
+    url = null,
+    delivery,
+    describeIssue,
+  }: {
+    language: string;
+    url?: string | null;
+    delivery?: PromptDeliveryMode;
+    describeIssue: (issue: Advisory) => string;
+  }) {
+    if (this.document.capability === 'draft' || this.writing || this.uploadState === 'unknown')
+      return Promise.resolve();
+    return this.run(async () => {
+      const snapshot = this.capture();
+      const request = this.request;
+      if (!this.analysis.ok) throw new PatchError('PATCH_RESULT_INVALID');
+      if (this.deps.reloadLive) {
+        const fresh = await this.deps.reloadLive();
+        this.check(snapshot);
+        if (fresh.pendingText !== null) {
+          this.document = fresh;
+          this.original.setValue(fresh.text);
+          this.uploadState = 'unknown';
+          this.uploadError = null;
+          this.rejection = null;
+          this.awaitingUploadRepair = false;
+          throw new ApiFailure('UPLOAD_PENDING');
+        }
+        if (fresh.capability === 'draft') {
+          this.document = fresh;
+          this.original.setValue(fresh.text);
+          this.uploadState = 'idle';
+          this.uploadError = null;
+          this.rejection = null;
+          this.awaitingUploadRepair = false;
+          return;
+        }
+        this.document = fresh;
+        this.original.setValue(fresh.text);
+      }
+      const liveParsed = this.originalAnalysis;
+      const currentParsed = this.analysis;
+      if (!liveParsed.ok || !currentParsed.ok) throw new PatchError('PATCH_RESULT_INVALID');
+      this.uploadState = 'idle';
+      this.uploadError = null;
+      this.rejection = null;
+      this.awaitingUploadRepair = false;
+      if (!this.dirty) {
+        this.baseAnchored = true;
+        this.activeRebase = false;
+        return;
+      }
+      this.baseAnchored = false;
+      this.activeRebase = true;
+      const hash = await this.deps.hash(JSON.stringify(currentParsed.definition));
+      this.check(snapshot);
+      if (this.request !== request) throw new EditorError('STALE_OPERATION');
+      const { text, attachment } = buildPrompt({
+        flowName: this.document.name,
+        language,
+        definition: currentParsed.definition,
+        hash,
+        request,
+        diagnostics: currentParsed.issues.map((issue) => ({
+          code: issue.code,
+          subject: issue.subject,
+          path: issue.action.pointer,
+          message: describeIssue(issue),
+        })),
+        followUp: {
+          kind: 'rebase',
+          provider: this.document.provider ?? 'dataverse',
+          liveDefinition: liveParsed.definition,
+        },
+        ...(delivery ? { delivery } : {}),
+      });
+      this.answer = '';
+      this.lastAttachment = attachment
+        ? { attachment, version: this.modified.getVersionId() }
+        : null;
+      this.handoff = {
+        kind: 'prompt',
+        text,
+        openUrl: null,
+        chatUrl: url,
+        copied: false,
+        attachment,
+        downloaded: false,
+      };
+      await this.copyPrompt(this.handoff);
+    });
   }
   private async run(action: () => Promise<void>) {
     if (this.busy || !this.alive) return;
@@ -337,6 +505,7 @@ export class EditorController {
     const request = this.request;
     let promptRequest = request;
     let followUp: PromptFollowUp | undefined;
+    let isRebaseQuestion = false;
     if (recovery) {
       const reason = this.rejection;
       if (reason?.kind !== 'definition') return Promise.resolve();
@@ -356,8 +525,16 @@ export class EditorController {
       };
     } else if (!normal && state.kind === 'question') {
       promptRequest = [request, state.question, supplement.trim()].filter(Boolean).join('\n\n');
+      if (this.activeRebase && this.originalAnalysis.ok) {
+        isRebaseQuestion = true;
+        followUp = {
+          kind: 'rebase',
+          provider: this.document.provider ?? 'dataverse',
+          liveDefinition: this.originalAnalysis.definition,
+        };
+      }
     }
-    const openChat = !recovery && (normal || state.kind === 'compose');
+    const openChat = !recovery && !isRebaseQuestion && (normal || state.kind === 'compose');
     return this.run(async () => {
       if (!url && openChat) throw new EditorError('CHAT_URL_INVALID');
       const snapshot = this.capture();
@@ -382,6 +559,7 @@ export class EditorController {
         ...(followUp ? { followUp } : {}),
         ...(delivery ? { delivery } : {}),
       });
+      if (normal || recovery) this.activeRebase = false;
       if (recovery && request && request !== promptRequest) this.suspendedRequest ??= request;
       this.request = promptRequest;
       if (recovery || openChat) this.awaitingUploadRepair = false;
@@ -394,6 +572,7 @@ export class EditorController {
         kind: 'prompt',
         text,
         openUrl: openChat ? url : null,
+        ...(this.activeRebase ? { chatUrl: url } : {}),
         copied: false,
         attachment,
         downloaded: false,
@@ -420,14 +599,24 @@ export class EditorController {
       this.deps.download(prompt.attachment.filename, prompt.attachment.text);
     }
     if (prompt.recovery === 'upload') this.awaitingUploadRepair = true;
-    if (!prompt.openUrl) return;
-    this.sentPrompt = {
-      text: prompt.text,
-      openUrl: prompt.openUrl,
-      version: this.modified.getVersionId(),
-      recopyFailed: false,
-    };
-    this.deps.open(prompt.openUrl);
+    if (prompt.openUrl) {
+      this.sentPrompt = {
+        text: prompt.text,
+        openUrl: prompt.openUrl,
+        version: this.modified.getVersionId(),
+        recopyFailed: false,
+      };
+      this.deps.open(prompt.openUrl);
+      return;
+    }
+    if (prompt.chatUrl) {
+      this.sentPrompt = {
+        text: prompt.text,
+        openUrl: prompt.chatUrl,
+        version: this.modified.getVersionId(),
+        recopyFailed: false,
+      };
+    }
   }
   downloadAttachment() {
     const attachment = this.activeAttachment;
@@ -596,6 +785,7 @@ export class EditorController {
         ...(review.messageMarkdown ? { messageMarkdown: review.messageMarkdown } : {}),
       };
       const sentPrompt = this.sentPrompt;
+      const wasRebase = this.activeRebase;
       this.clearHandoff();
       this.modified.pushStackElement();
       this.modified.pushEditOperations(
@@ -604,6 +794,10 @@ export class EditorController {
         () => null,
       );
       this.modified.pushStackElement();
+      if (wasRebase) {
+        this.baseAnchored = true;
+        this.activeRebase = false;
+      }
       const analysis = this.analysis;
       if (analysis.ok) {
         this.appliedLocations = review.changes.map(({ path, kind, after }) => {

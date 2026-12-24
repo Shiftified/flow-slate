@@ -110,3 +110,8 @@
 .editor-upload p {
   margin: 0;
 }
+.editor-upload .upload-base-note {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.45;
+}

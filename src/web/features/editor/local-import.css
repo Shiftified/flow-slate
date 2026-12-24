@@ -1,0 +1,229 @@
+.editor-local-import {
+  display: inline-flex;
+  flex: none;
+}
+
+.editor-import-dialog {
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 16px 20px 20px;
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-dialog);
+  background: var(--surface);
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.editor-import-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.editor-import-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.editor-import-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.editor-import-notice {
+  margin: 0 0 14px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.editor-import-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.editor-import-error svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.editor-import-body {
+  display: grid;
+  gap: 16px;
+}
+
+.editor-import-section {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.editor-import-section h3,
+.editor-import-dirty h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.editor-import-hint,
+.editor-import-empty {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.editor-import-backups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-height: min(38dvh, 240px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.editor-import-backups li + li {
+  border-top: 1px solid var(--border);
+}
+
+.editor-import-backup-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.editor-import-backup-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.editor-import-backup-item:disabled {
+  color: var(--ink-2);
+  cursor: default;
+}
+
+.editor-import-backup-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.editor-import-backup-item svg {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.editor-import-backup-date {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.editor-import-backup-size {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-import-dirty {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.editor-import-dirty p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.editor-import-dirty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.editor-live-diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  min-inline-size: 0;
+}
+
+.editor-live-diff-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.editor-live-diff-message svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent-strong);
+}
+
+.editor-live-diff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 860px), (pointer: coarse) {
+  .editor-import-dirty-actions .fui-Button,
+  .editor-import-section .fui-Button,
+  .editor-live-diff-actions .fui-Button {
+    min-height: 44px;
+  }
+}

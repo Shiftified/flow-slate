@@ -10,7 +10,12 @@ import {
   successSchema,
   triggerSummarySchema,
 } from '../../contracts/browsing.js';
-import { documentSchema, uploadResultSchema } from '../../contracts/editor.js';
+import {
+  backupContentSchema,
+  backupsSchema,
+  documentSchema,
+  uploadResultSchema,
+} from '../../contracts/editor.js';
 import { INSTANCE_HEADER, ROUTES, type TransportError } from '../../contracts/protocol.js';
 import { errorSchema, inspectionSchema } from '../../contracts/schemas.js';
 import type { InspectionResult } from '../../core/definition.js';
@@ -137,6 +142,20 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     request(`${ROUTES.triggerSummary}?${new URLSearchParams(row)}`, triggerSummarySchema, {
+      signal: signal ?? null,
+    }),
+  backups: (
+    target: { account: string; environmentId: string; flowId: string },
+    signal?: AbortSignal,
+  ) =>
+    request(`${ROUTES.backups}?${new URLSearchParams(target)}`, backupsSchema, {
+      signal: signal ?? null,
+    }),
+  backup: (
+    target: { account: string; environmentId: string; flowId: string; backupId: string },
+    signal?: AbortSignal,
+  ) =>
+    request(`${ROUTES.backup}?${new URLSearchParams(target)}`, backupContentSchema, {
       signal: signal ?? null,
     }),
 };

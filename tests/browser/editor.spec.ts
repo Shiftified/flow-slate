@@ -67,6 +67,13 @@ async function fixture(
     pendingText?: string;
     rejection?: UploadRejection;
     uploadIssue?: 'drift' | 'conflict' | 'backup' | 'expired';
+    backups?: {
+      id: string;
+      savedAt: string;
+      size: number;
+      text: string;
+      flowMismatch?: boolean;
+    }[];
   } = {},
 ) {
   const flowName = options.name ?? 'Approval';
@@ -166,6 +173,37 @@ async function fixture(
           ...(options.shared ? { shared: true } : {}),
         };
         break;
+      case '/api/document/backups':
+        body = {
+          backups: (options.backups ?? []).map(({ id: backupId, savedAt, size }) => ({
+            id: backupId,
+            savedAt,
+            size,
+          })),
+        };
+        break;
+      case '/api/document/backup': {
+        const requestedId = url.searchParams.get('backupId') ?? '';
+        const match = (options.backups ?? []).find((item) => item.id === requestedId);
+        if (!match) {
+          await route.fulfill({
+            status: 404,
+            json: { error: 'NOT_FOUND' },
+            headers: { 'X-FlowSlate-Instance': 'local-1' },
+          });
+          return;
+        }
+        if (match.flowMismatch) {
+          await route.fulfill({
+            status: 409,
+            json: { error: 'BACKUP_FLOW_MISMATCH' },
+            headers: { 'X-FlowSlate-Instance': 'local-1' },
+          });
+          return;
+        }
+        body = { text: match.text };
+        break;
+      }
       case '/api/document/upload': {
         const submitted = route.request().postDataJSON();
         writes.push(submitted.text);
@@ -245,7 +283,17 @@ async function fixture(
   await page.goto(`/#/environments/${tenant}/flows/${flowId}`);
   await expect(page.getByRole('heading', { name: flowName })).toBeVisible();
   await expect(page.locator('.monaco-diff-editor')).toBeVisible();
-  return { external, writes, reconciliations };
+  return {
+    external,
+    writes,
+    reconciliations,
+    setCurrent: (nextText: string) => {
+      current = nextText;
+    },
+    setUploadIssue: (nextIssue?: 'drift' | 'conflict' | 'backup' | 'expired') => {
+      options.uploadIssue = nextIssue;
+    },
+  };
 }
 const workflow = (page: Page) => page.locator('.editor-workflow');
 const step = (page: Page, number: number) => workflow(page).locator(`[data-step="${number}"]`);
@@ -3029,5 +3077,211 @@ test('long definitions switch to .txt attachments automatically and honor manual
     fullPage: true,
   });
 
+  expect(f.external).toEqual([]);
+});
+
+test('local JSON and backup loading preserve target flow identity, pause upload behind live-diff confirmation, and guard dirty edits', async ({
+  page,
+}) => {
+  const fromSavedWrapper = {
+    ...initial,
+    actions: { FromSavedWrapper: { type: 'Compose', inputs: 'wrapper-imported' } },
+  };
+  const fromLocalBackup = {
+    ...initial,
+    actions: { FromLocalBackup: { type: 'Compose', inputs: 'backup-imported' } },
+  };
+  const foreignDataverseWrapper = JSON.stringify({
+    environment: 'https://other-org.crm.dynamics.com',
+    workflowId: '99999999-9999-9999-9999-999999999999',
+    etag: 'W/"999"',
+    clientdata: {
+      properties: {
+        definition: fromSavedWrapper,
+        connectionReferences: { foreign: { connectionName: 'ignored' } },
+      },
+    },
+  });
+  const backupText = JSON.stringify(fromLocalBackup, null, 2);
+  const f = await fixture(page, 'writable', false, text, {
+    backups: [
+      {
+        id: '1732000000000-backup.json',
+        savedAt: '2026-11-19T03:30:00.000Z',
+        size: Buffer.byteLength(backupText),
+        text: backupText,
+      },
+    ],
+  });
+
+  const importTrigger = page.getByRole('button', { name: 'ローカルから読み込む…', exact: true });
+  await importTrigger.click();
+  const importDialog = page.getByRole('dialog', { name: 'ローカルから読み込む' });
+  await expect(importDialog).toBeVisible();
+
+  await importDialog.locator('input[type="file"]').setInputFiles({
+    name: 'foreign-backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(foreignDataverseWrapper, 'utf8'),
+  });
+  await expect(importDialog).toBeHidden();
+  expect(page.url()).toContain(`/#/environments/${tenant}/flows/${id}`);
+  expect(f.writes).toEqual([]);
+  expect(JSON.parse(await exported(page))).toEqual(fromSavedWrapper);
+
+  const liveDiffBanner = page.locator('.editor-live-diff');
+  await expect(liveDiffBanner).toBeVisible();
+  await expect(liveDiffBanner).toContainText('現在のライブ定義と差分があります。');
+  await expect(step(page, 4)).toContainText(
+    'ライブとの差分を確認してベースを確定するとアップロードできます。',
+  );
+  const uploadButton = page.getByRole('button', { name: '変更をアップロード', exact: true });
+  await expect(uploadButton).toBeDisabled();
+
+  const axeResult = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(axeResult.violations).toEqual([]);
+
+  await importTrigger.click();
+  await expect(importDialog).toBeVisible();
+  await importDialog.locator('.editor-import-backup-item').first().click();
+  await expect(importDialog.getByRole('heading', { name: '未保存の変更があります' })).toBeVisible();
+  await importDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await expect(importDialog).toBeHidden();
+  expect(JSON.parse(await exported(page))).toEqual(fromSavedWrapper);
+
+  await importTrigger.click();
+  await importDialog.locator('.editor-import-backup-item').first().click();
+  const savedBeforeLoadPromise = page.waitForEvent('download');
+  await importDialog.getByRole('button', { name: 'JSONを保存して読み込む', exact: true }).click();
+  const savedBeforeLoad = await savedBeforeLoadPromise;
+  expect(JSON.parse(await readFile((await savedBeforeLoad.path()) as string, 'utf8'))).toEqual(
+    fromSavedWrapper,
+  );
+  await expect(importDialog).toBeHidden();
+  expect(JSON.parse(await exported(page))).toEqual(fromLocalBackup);
+
+  const manualDirty = {
+    ...fromLocalBackup,
+    actions: { ...fromLocalBackup.actions, Scratch: { type: 'Compose', inputs: 'scratch' } },
+  };
+  await edit(page, JSON.stringify(manualDirty, null, 2));
+  await importTrigger.click();
+  await importDialog.locator('.editor-import-backup-item').first().click();
+  await importDialog.getByRole('button', { name: '破棄して読み込む', exact: true }).click();
+  await expect(importDialog).toBeHidden();
+  expect(JSON.parse(await exported(page))).toEqual(fromLocalBackup);
+  expect(f.writes).toEqual([]);
+  await expect(uploadButton).toBeDisabled();
+
+  await liveDiffBanner.getByRole('button', { name: 'ライブとの差分を比較', exact: true }).click();
+  await expect(page.locator('.original-in-monaco-diff-editor .view-lines')).toBeVisible();
+
+  await liveDiffBanner
+    .getByRole('button', { name: '現在のライブをベースにする', exact: true })
+    .click();
+  await expect(liveDiffBanner).toHaveCount(0);
+  await expect(uploadButton).toBeEnabled();
+
+  await uploadEdits(page);
+  await expect(step(page, 4).getByRole('status')).toHaveText('保存済み · 送信した内容と一致');
+  expect(f.writes).toHaveLength(1);
+  expect(JSON.parse(f.writes[0] as string)).toEqual(fromLocalBackup);
+  expect(f.external).toEqual([]);
+});
+
+test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS in Modified, and enables upload after PatchReview merge', async ({
+  page,
+}) => {
+  const ours = {
+    ...initial,
+    actions: {
+      ...initial.actions,
+      LocalEdit: { type: 'Compose', inputs: 'from-local-ours' },
+    },
+  };
+  const theirs = {
+    ...initial,
+    actions: {
+      ...initial.actions,
+      RemoteEdit: { type: 'Compose', inputs: 'from-remote-theirs' },
+    },
+  };
+  const oursText = JSON.stringify(ours, null, 2);
+  const theirsText = JSON.stringify(theirs, null, 2);
+  const f = await fixture(page, 'writable', false, text, { uploadIssue: 'drift' });
+
+  await edit(page, oursText);
+  f.setCurrent(theirsText);
+  await uploadEdits(page);
+  await expect(step(page, 4).getByRole('status')).toHaveText(
+    'Power Automate 側で別の変更が見つかったため、アップロードを中止しました。',
+  );
+
+  f.setUploadIssue(undefined);
+  const rebaseButton = step(page, 5).getByRole('button', {
+    name: 'AIで統合（リベース）',
+    exact: true,
+  });
+  await expect(rebaseButton).toBeEnabled();
+  await rebaseButton.click();
+
+  const liveDiffBanner = page.locator('.editor-live-diff');
+  await expect(liveDiffBanner).toBeVisible();
+  const uploadButton = page.getByRole('button', { name: '変更をアップロード', exact: true });
+  await expect(uploadButton).toBeDisabled();
+  expect(await page.evaluate(() => window.testEditor.opened)).toEqual([]);
+
+  await liveDiffBanner.getByRole('button', { name: 'ライブとの差分を比較', exact: true }).click();
+  await expect(page.locator('.original-in-monaco-diff-editor')).toContainText('RemoteEdit');
+  expect(JSON.parse(await exported(page))).toEqual(ours);
+
+  const oursHash = createHash('sha256').update(JSON.stringify(ours)).digest('hex');
+  const copiedPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(copiedPrompt).toContain('REBASE / MERGE RULES');
+  expect(copiedPrompt).toContain('LATEST_LIVE_DEFINITION_JSON (THEIRS)');
+  expect(copiedPrompt).toContain('from-remote-theirs');
+  expect(copiedPrompt).toContain('from-local-ours');
+  expect(copiedPrompt).toContain(`BASE_SHA256\n${oursHash}`);
+
+  const mergedReply = JSON.stringify({
+    baseSha256: oursHash,
+    summary: 'Integrate RemoteEdit while keeping LocalEdit',
+    messageMarkdown: '- Integrated `RemoteEdit` from live\n- Preserved `LocalEdit`',
+    patch: [
+      {
+        op: 'add',
+        path: '/actions/RemoteEdit',
+        value: { type: 'Compose', inputs: 'from-remote-theirs' },
+      },
+    ],
+  });
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, mergedReply);
+  await page.getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+
+  const reviewDialog = page.getByRole('dialog', { name: '変更を確認' });
+  await expect(reviewDialog).toBeVisible();
+  await reviewDialog.locator('summary').filter({ hasText: 'RemoteEdit' }).click();
+  await expect(reviewDialog).toContainText('/actions/RemoteEdit');
+  await expect(reviewDialog).toContainText('from-remote-theirs');
+  await reviewDialog.getByRole('button', { name: 'エディターに適用', exact: true }).click();
+  await expect(reviewDialog).toBeHidden();
+
+  await expect(liveDiffBanner).toHaveCount(0);
+  await expect(uploadButton).toBeEnabled();
+
+  await uploadEdits(page);
+  await expect(step(page, 4).getByRole('status')).toHaveText('保存済み · 送信した内容と一致');
+  expect(f.writes).toHaveLength(2);
+  expect(JSON.parse(f.writes[1] as string)).toEqual({
+    ...ours,
+    actions: {
+      ...ours.actions,
+      RemoteEdit: { type: 'Compose', inputs: 'from-remote-theirs' },
+    },
+  });
   expect(f.external).toEqual([]);
 });
