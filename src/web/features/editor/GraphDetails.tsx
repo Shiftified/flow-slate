@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { type Analysis, analyzeReachability } from '../../../core/analysis.js';
 import { isRecord } from '../../../core/definition.js';
 import { expressionRanges } from '../../../core/expression-references.js';
 import type { GraphNode } from '../../../core/graph.js';
 import { Icon } from '../../Icons.js';
+import { ReachabilityBody } from './ReachabilityView.js';
 import './graph-details.css';
 
 type Field = readonly [label: string, value: unknown];
@@ -80,7 +82,44 @@ function RawJson({ raw }: { raw: unknown }) {
   );
 }
 
-export function GraphDetails({ node }: { node: GraphNode }) {
+function GraphReachability({
+  snapshot,
+  originPointer,
+  terminateChanged,
+}: {
+  snapshot: Analysis;
+  originPointer: string;
+  terminateChanged: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const report = useMemo(
+    () => (open ? analyzeReachability(snapshot, [originPointer], { terminateChanged }) : null),
+    [open, snapshot, originPointer, terminateChanged],
+  );
+  return (
+    <details
+      className="graph-node-raw graph-node-reachability"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <Icon name="chevronRight" />
+        {t('reachability.title')}
+      </summary>
+      {open && report && <ReachabilityBody report={report} />}
+    </details>
+  );
+}
+
+export function GraphDetails({
+  node,
+  snapshot,
+  terminateChanged,
+}: {
+  node: GraphNode;
+  snapshot?: Analysis | undefined;
+  terminateChanged?: boolean | undefined;
+}) {
   const { t } = useTranslation();
   const raw = isRecord(node.raw) ? node.raw : {};
   const inputs = isRecord(raw.inputs) ? raw.inputs : null;
@@ -200,6 +239,14 @@ export function GraphDetails({ node }: { node: GraphNode }) {
       <div className="graph-node-section graph-node-source">
         <Fields fields={source} />
       </div>
+      {snapshot && node.kind !== 'branch' && (
+        <GraphReachability
+          key={`reach-${node.id}`}
+          snapshot={snapshot}
+          originPointer={node.id}
+          terminateChanged={Boolean(terminateChanged)}
+        />
+      )}
       <RawJson key={node.id} raw={node.raw} />
     </div>
   );

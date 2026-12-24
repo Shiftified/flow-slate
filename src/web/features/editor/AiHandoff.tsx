@@ -189,6 +189,32 @@ export function AiHandoff({
           </>
         }
       >
+        {controller.scopeLock && (
+          <div className="handoff-scope-lock" role="status">
+            <div className="handoff-scope-lock-head">
+              <span>
+                <Icon name="lockClosed" />
+                {t('scope.active')}
+              </span>
+              <Button
+                size="small"
+                appearance="subtle"
+                icon={<Icon name="dismiss" />}
+                disabled={controller.busy}
+                onClick={() => controller.clearScopeLock()}
+              >
+                {t('scope.clear')}
+              </Button>
+            </div>
+            <div className="handoff-scope-targets">
+              {controller.scopeLock.targets.map((target) => (
+                <code key={target.pointer} title={target.pointer}>
+                  {target.name}
+                </code>
+              ))}
+            </div>
+          </div>
+        )}
         <textarea
           id="ai-request"
           aria-label={t('editor.request')}
@@ -416,6 +442,16 @@ export function AiHandoff({
             onClick={() => generate()}
           >
             {t(state.kind === 'repair' ? 'editor.retry' : 'handoff.refresh')}
+          </Button>
+        )}
+        {controller.error === 'PATCH_OUTSIDE_SCOPE' && (
+          <Button
+            appearance="secondary"
+            icon={<Icon name="lockOpen" />}
+            disabled={disabled}
+            onClick={() => void controller.unlockScopeAndReview()}
+          >
+            {t('scope.unlockAndReview')}
           </Button>
         )}
         {prompt?.copied && !prompt.openUrl && !prompt.recovery && (
