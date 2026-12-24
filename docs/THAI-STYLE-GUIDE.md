@@ -12,13 +12,13 @@ Use this guide when editing Thai copy by hand or with an AI assistant. [Issue #1
 
 Use these spellings in Thai copy. The native review in [PR #10](https://github.com/Shiftified/flow-slate/pull/10) settles the differences between [PR #2](https://github.com/Shiftified/flow-slate/pull/2) and [PR #5](https://github.com/Shiftified/flow-slate/pull/5).
 
-| Preferred term       | Where to use it                | Review notes                                     |
-| -------------------- | ------------------------------ | ------------------------------------------------ |
-| Flow                 | Power Automate docs and UI     | Familiar to Thai Power Automate users.           |
-| Action               | Power Automate docs and UI     | The reviewer preferred the English term.         |
-| Prompt               | AI chat instructions and UI    | Use consistently in place of พรอมป์ต์.           |
-| Release Notes        | Document titles and links      | Retain the wording from the first README review. |
-| Third-party Software | Document titles and links      | Retain the wording from the first README review. |
+| Preferred term       | Where to use it             | Review notes                                     |
+| -------------------- | --------------------------- | ------------------------------------------------ |
+| Flow                 | Power Automate docs and UI  | Familiar to Thai Power Automate users.           |
+| Action               | Power Automate docs and UI  | The reviewer preferred the English term.         |
+| Prompt               | AI chat instructions and UI | Use consistently in place of พรอมป์ต์.             |
+| Release Notes        | Document titles and links   | Retain the wording from the first README review. |
+| Third-party Software | Document titles and links   | Retain the wording from the first README review. |
 
 Apply these terms to new and revised copy. Keep exact labels when quoting an existing control. For example, v1.1.0 uses **ใส่ในพรอมป์ต์เสมอ** even though the surrounding text uses **Prompt**. Check the target version before changing quoted text.
 
