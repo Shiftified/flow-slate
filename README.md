@@ -12,7 +12,7 @@
 Power Automate の既存フローを、いつもの AI チャットで手早く直すための Windows アプリです。
 ブラウザー上でアクションを一つずつ手直しする代わりに、「ここをこう変えて」と AI に頼み、差分と図で確かめてから安全に反映できます。
 
-https://github.com/user-attachments/assets/4087a4e3-eb0e-45bc-9ae4-1ccb95df3a01
+https://github.com/user-attachments/assets/9d82571d-0821-4d08-857f-9b181f58db07
 
 ## そのまま安心して始められる理由
 

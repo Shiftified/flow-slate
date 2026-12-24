@@ -12,7 +12,7 @@
 A local Windows app for quickly updating existing Power Automate cloud flows with the AI chat you already use.
 Instead of clicking through actions one by one in the browser, describe what you want changed, verify the diff and flow diagram, and save back safely.
 
-https://github.com/user-attachments/assets/bd39421e-33db-4283-a3db-5b8877a4dc1d
+https://github.com/user-attachments/assets/1596e091-90b6-40ee-b5c2-08768e67ef0b
 
 ## Built for everyday work PCs
 
