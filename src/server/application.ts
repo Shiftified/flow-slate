@@ -79,6 +79,15 @@ export function applicationRoutes(
                 flowId: parseFlowId(url),
               }),
           },
+          [ROUTES.donorActions]: {
+            method: 'GET' as const,
+            handle: (_: unknown, url: URL) =>
+              documents.donorActions({
+                account: expectedAccount(url),
+                environmentId: environmentId(url),
+                flowId: parseFlowId(url),
+              }),
+          },
           [ROUTES.backups]: {
             method: 'GET' as const,
             handle: (_: unknown, url: URL) =>

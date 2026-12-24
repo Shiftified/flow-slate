@@ -21,6 +21,7 @@ import {
   structurallyEqual,
   validateDefinition,
 } from '../../core/definition.js';
+import { extractDonorActions, summarizeConnectionReferences } from '../../core/prompt.js';
 import { summarizeTriggers } from '../../core/trigger-facts.js';
 import type { AuthContext, SessionService } from '../auth/session.js';
 import { AppError } from '../errors.js';
@@ -50,13 +51,21 @@ const rowSchema = z.object({
   '@odata.etag': z.string().regex(/^(?:W\/)?"[^"\r\n]+"$/),
 });
 const MAX_IDLE_HELD = 32;
-type Remote = Pick<FlowDocument, 'state' | 'modifiedOn'> & {
+type Remote = Pick<FlowDocument, 'state' | 'modifiedOn' | 'connectionReferences'> & {
   name: string;
   clientData: Record<string, unknown> & { properties: Record<string, unknown> };
   text: string;
   etag: string;
   capability: FlowDocument['capability'];
 };
+
+function withConnectionReferences(
+  document: FlowDocument,
+  connectionReferences: FlowDocument['connectionReferences'],
+): FlowDocument {
+  const { connectionReferences: _, ...rest } = document;
+  return connectionReferences?.length ? { ...rest, connectionReferences } : rest;
+}
 type Held = {
   owner: string;
   environment: string;
@@ -214,9 +223,17 @@ export function createDocuments({
   }
   async function read(origin: string, id: string, context: AuthContext): Promise<Remote> {
     const { definition, ...remote } = await readRow(origin, id, context);
-    return { ...remote, text: JSON.stringify(definition, null, 2) };
+    const connectionReferences = summarizeConnectionReferences(
+      remote.clientData.properties.connectionReferences,
+      definition,
+    );
+    return {
+      ...remote,
+      ...(connectionReferences.length ? { connectionReferences } : {}),
+      text: JSON.stringify(definition, null, 2),
+    };
   }
-  async function triggerSummary({
+  async function readSingleDefinition({
     account,
     environmentId,
     flowId,
@@ -224,7 +241,7 @@ export function createDocuments({
     account: string;
     environmentId: string;
     flowId: string;
-  }) {
+  }): Promise<FlowDefinition> {
     return session.withSession(async (context) => {
       if (context.owner !== account) throw new AppError('SESSION_CHANGED', 409);
       const environment = inventory.environment(environmentId, context.owner);
@@ -233,12 +250,22 @@ export function createDocuments({
         const rpEnvironmentId =
           inventory.flowRpEnvironmentId?.(environmentId, context.owner) ?? environmentId;
         const { definition } = await readFlowRp(reader, context, rpEnvironmentId, id);
-        return { triggers: summarizeTriggers(definition) };
+        return definition;
       }
       const id = guidSchema.parse(flowId);
       const { definition } = await readRow(environment.url, id, context);
-      return { triggers: summarizeTriggers(definition) };
+      return definition;
     });
+  }
+  async function triggerSummary(target: {
+    account: string;
+    environmentId: string;
+    flowId: string;
+  }) {
+    return { triggers: summarizeTriggers(await readSingleDefinition(target)) };
+  }
+  async function donorActions(target: { account: string; environmentId: string; flowId: string }) {
+    return { actions: extractDonorActions(await readSingleDefinition(target)) };
   }
   function backupTarget(
     account: string,
@@ -348,6 +375,8 @@ export function createDocuments({
         if (attempt)
           return {
             ...attempt.before,
+            definition: undefined,
+            validReferences: true,
             allowsWrite: false,
             state: undefined,
             modifiedOn: undefined,
@@ -360,6 +389,11 @@ export function createDocuments({
       flowRpAttempts ? findFlowRp(context, rpEnvironmentId, id).catch(() => undefined) : undefined,
     ]);
     const before = attempt?.before ?? detail;
+    const parsedBefore = attempt ? readDefinition(before.text) : null;
+    const connectionReferences = summarizeConnectionReferences(
+      !attempt && !detail.validReferences ? null : before.connectionReferences,
+      attempt ? (parsedBefore?.ok ? parsedBefore.definition : undefined) : detail.definition,
+    );
     const shared =
       isSharedFlowRp(listed?.properties, listed?.fromSharedList) || isSharedFlowRp(detail);
     const document: FlowDocument = {
@@ -369,6 +403,7 @@ export function createDocuments({
       name: before.name,
       state: detail.state,
       modifiedOn: detail.modifiedOn,
+      ...(connectionReferences.length ? { connectionReferences } : {}),
       text: before.text,
       pendingText: attempt?.submitted ?? null,
       capability: canWriteFlowRp(listed, detail) ? 'writable' : 'local',
@@ -413,6 +448,9 @@ export function createDocuments({
         name: remote.name,
         state: remote.state,
         modifiedOn: remote.modifiedOn,
+        ...(remote.connectionReferences
+          ? { connectionReferences: remote.connectionReferences }
+          : {}),
         text: remote.text,
         pendingText: null,
         capability: remote.capability,
@@ -463,15 +501,18 @@ export function createDocuments({
       (match === 'exact' || (match === 'service-supplemented' && !unchanged))
     ) {
       item.baseline = current;
-      item.document = {
-        ...item.document,
-        text: match === 'service-supplemented' ? pending : current.text,
-        pendingText: null,
-        name: current.name,
-        state: current.state,
-        modifiedOn: current.modifiedOn,
-        capability: current.capability,
-      };
+      item.document = withConnectionReferences(
+        {
+          ...item.document,
+          text: match === 'service-supplemented' ? pending : current.text,
+          pendingText: null,
+          name: current.name,
+          state: current.state,
+          modifiedOn: current.modifiedOn,
+          capability: current.capability,
+        },
+        current.connectionReferences,
+      );
       item.pending = null;
       item.locked = false;
       pruneHeld();
@@ -533,14 +574,17 @@ export function createDocuments({
     item.pending = null;
     if (verified) {
       target.before = current;
-      item.document = {
-        ...item.document,
-        name: current.name,
-        state: current.state,
-        modifiedOn: current.modifiedOn,
-        text: attempt.submitted,
-        pendingText: null,
-      };
+      item.document = withConnectionReferences(
+        {
+          ...item.document,
+          name: current.name,
+          state: current.state,
+          modifiedOn: current.modifiedOn,
+          text: attempt.submitted,
+          pendingText: null,
+        },
+        summarizeConnectionReferences(current.connectionReferences, submitted.definition),
+      );
       item.locked = false;
       pruneHeld();
       return { outcome: 'verified', document: item.document };
@@ -574,13 +618,16 @@ export function createDocuments({
     ) {
       if (!canWriteFlowRp(await findFlowRp(context, target.rpEnvironmentId, target.id), current))
         throw new AppError('FLOW_WRITE_PROTECTED', 409);
-      item.document = {
-        ...item.document,
-        name: current.name,
-        state: current.state,
-        modifiedOn: current.modifiedOn,
-        text: parsed.text,
-      };
+      item.document = withConnectionReferences(
+        {
+          ...item.document,
+          name: current.name,
+          state: current.state,
+          modifiedOn: current.modifiedOn,
+          text: parsed.text,
+        },
+        summarizeConnectionReferences(current.connectionReferences, parsed.definition),
+      );
       return { outcome: 'verified', document: item.document };
     }
     await backup({
@@ -704,7 +751,16 @@ export function createDocuments({
         ? { outcome: result.outcome, document: result.document }
         : result;
     }, true);
-  return { load, triggerSummary, listBackups, readBackup, upload, reconcile, clearIdle };
+  return {
+    load,
+    triggerSummary,
+    donorActions,
+    listBackups,
+    readBackup,
+    upload,
+    reconcile,
+    clearIdle,
+  };
 }
 export function localBackupStore(directory: string) {
   return {
