@@ -16,6 +16,7 @@ export const ROUTES = {
   flows: '/api/flows',
   metadata: '/api/flows/metadata',
   triggerSummary: '/api/flows/trigger-summary',
+  donorActions: '/api/flows/donor-actions',
   document: '/api/document',
   backups: '/api/document/backups',
   backup: '/api/document/backup',

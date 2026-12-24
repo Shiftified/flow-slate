@@ -235,3 +235,91 @@ test('applyAnswer with lockedPointers enforces target scope boundaries without m
     assert.deepEqual(scopedSource, snapshot);
   }
 });
+
+test('applyAnswer rejects unreplaced __DONOR_ tokens anywhere in patch paths, keys, or values while allowing prose references', () => {
+  assert.equal(PATCH_ISSUES.at(-1), 'PATCH_DONOR_PLACEHOLDER');
+  const snapshot = structuredClone(source);
+
+  const proseOnly = parseAnswer(
+    fence(
+      JSON.stringify({
+        baseSha256: hash,
+        summary: 'Missing target value for __DONOR_1__',
+        messageMarkdown:
+          'NEEDS_INFORMATION: Please provide the SharePoint site URL for `__DONOR_1__`.',
+        patch: [],
+      }),
+      'json',
+    ),
+  );
+  const unchanged = applyAnswer(source, proseOnly, hash);
+  assert.deepEqual(unchanged.definition.actions['a/b~c'].inputs, ['first']);
+
+  for (const [ops, expectedPath] of [
+    [
+      [{ op: 'replace', path: '/actions/a~1b~0c/inputs', value: '__DONOR_1__' }],
+      '/actions/a~1b~0c/inputs',
+    ],
+    [
+      [
+        {
+          op: 'add',
+          path: '/actions/020_Get',
+          value: {
+            type: 'OpenApiConnection',
+            inputs: {
+              parameters: {
+                'item/Title': "@concat('__DONOR_2__', 'x')",
+              },
+            },
+          },
+        },
+      ],
+      '/actions/020_Get/inputs/parameters/item~1Title',
+    ],
+    [
+      [
+        {
+          op: 'replace',
+          path: '/actions/a~1b~0c/inputs',
+          value: ['safe', { nested: ['ok', '__DONOR_3__'] }],
+        },
+      ],
+      '/actions/a~1b~0c/inputs/1/nested/1',
+    ],
+    [
+      [
+        {
+          op: 'add',
+          path: '/actions/020_Key',
+          value: {
+            type: 'Compose',
+            inputs: { 'bad/key__DONOR_1__': 'value' },
+          },
+        },
+      ],
+      '/actions/020_Key/inputs/bad~1key__DONOR_1__',
+    ],
+    [
+      [
+        {
+          op: 'add',
+          path: '/actions/020___DONOR_1__',
+          value: { type: 'Compose', inputs: 'ok' },
+        },
+      ],
+      '/actions/020___DONOR_1__',
+    ],
+  ]) {
+    assert.throws(
+      () => applyAnswer(source, envelope(ops), hash),
+      (error) => {
+        assert.ok(error instanceof PatchError);
+        assert.equal(error.code, 'PATCH_DONOR_PLACEHOLDER');
+        assert.equal(error.path, expectedPath);
+        return true;
+      },
+    );
+    assert.deepEqual(source, snapshot);
+  }
+});

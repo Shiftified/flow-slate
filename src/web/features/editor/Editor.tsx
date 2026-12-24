@@ -6,6 +6,7 @@ import { useParams } from 'react-router-dom';
 import { CHAT_PRESETS, customChatUrl } from '../../../contracts/ai-chat.js';
 import type { Account } from '../../../contracts/browsing.js';
 import type { SourceSpan } from '../../../core/analysis.js';
+import type { AttachedDonor } from '../../../core/prompt.js';
 import { ApiFailure, api } from '../../api/client.js';
 import { useLifetime } from '../../api/lifetime.js';
 import { Icon } from '../../Icons.js';
@@ -51,7 +52,13 @@ export function Editor({ account }: { account: Account }) {
   const [wideView, setWideView] = useState(() => window.matchMedia('(min-width: 900px)').matches);
   const [environment, setEnvironment] = useState<{ name: string; type: string } | undefined>();
   const findRequest = useRef(0);
+  const reloadDraft = useRef<{
+    key: string;
+    request: string;
+    donors: readonly AttachedDonor[];
+  } | null>(null);
   const owner = `${account.tenantId}:${account.name.toLowerCase()}`;
+  const routeKey = `${owner}/${environmentId}/${flowId}`;
   useEffect(() => {
     const query = window.matchMedia('(min-width: 900px)');
     const updateWidth = () => setWideView(query.matches);
@@ -64,6 +71,10 @@ export function Editor({ account }: { account: Account }) {
     let alive = true;
     let instance: EditorController | null = null;
     let dispose = () => {};
+    const currentKey = `${owner}/${environmentId}/${flowId}`;
+    if (reloadDraft.current && reloadDraft.current.key !== currentKey) {
+      reloadDraft.current = null;
+    }
     const abort = new AbortController();
     setFailure(null);
     setController(null);
@@ -152,6 +163,15 @@ export function Editor({ account }: { account: Account }) {
           },
           render,
         );
+        const draft = reloadDraft.current;
+        reloadDraft.current = null;
+        if (
+          draft?.key === currentKey &&
+          document.capability !== 'draft' &&
+          document.pendingText === null
+        ) {
+          instance.restoreComposeDraft(draft.request, draft.donors);
+        }
         const stopDiagnostics = bindDiagnostics(editor.getModifiedEditor(), instance);
         const zoomListener = editor.getModifiedEditor().onDidChangeConfiguration((event) => {
           if (
@@ -333,7 +353,22 @@ export function Editor({ account }: { account: Account }) {
       disabled={controller?.busy || controller?.uploadState === 'unknown'}
       onClick={() => {
         void (async () => {
-          if (!controller?.hasTextChanges || (await guard.confirm())) setReload((n) => n + 1);
+          if (!controller?.hasTextChanges) {
+            reloadDraft.current =
+              controller && (controller.request.trim() || controller.rawDonors.length > 0)
+                ? {
+                    key: routeKey,
+                    request: controller.request,
+                    donors: controller.rawDonors.map((d) => ({ ...d })),
+                  }
+                : null;
+            setReload((n) => n + 1);
+            return;
+          }
+          if (await guard.confirm()) {
+            reloadDraft.current = null;
+            setReload((n) => n + 1);
+          }
         })();
       }}
     />
@@ -579,6 +614,10 @@ export function Editor({ account }: { account: Account }) {
               <AiHandoff
                 key={controller.viewId}
                 controller={controller}
+                owner={owner}
+                environmentId={environmentId}
+                flowId={flowId}
+                connected={connected}
                 chat={chat}
                 onChatChange={setChat}
               />

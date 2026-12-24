@@ -1,11 +1,45 @@
-import type { ScopeLockContract } from './analysis.js';
+import { type ScopeLockContract, walkExecutableActions } from './analysis.js';
+import { type FlowDefinition, isRecord } from './definition.js';
 import { fence, MAX_PATCH_OPERATIONS } from './patch.js';
 
 export const PROMPT_INLINE_LIMIT = 16_000;
+export const MAX_DONOR_ACTIONS = 2;
 export const PROMPT_DELIVERY_MODES = ['auto', 'inline', 'attachment'] as const;
 export type PromptDeliveryMode = (typeof PROMPT_DELIVERY_MODES)[number];
 export type PromptAttachment = { filename: string; text: string };
 export type BuiltPrompt = { text: string; attachment: PromptAttachment | null };
+
+export type FlowConnectionReference = { connectionName: string; connector: string };
+export type DonorActionCandidate = {
+  id: string;
+  actionName: string;
+  connector: string;
+  apiId: string;
+  operationId: string;
+  parameters?: Record<string, unknown>;
+};
+export type DonorActionTemplate = {
+  apiId: string;
+  operationId: string;
+  connectionName: string;
+  parameters?: Record<string, unknown>;
+};
+export type AttachedDonor = {
+  key: string;
+  sourceLabel: string;
+  actionName: string;
+  connector: string;
+  apiId: string;
+  operationId: string;
+  parameters?: Record<string, unknown>;
+  selectedConnectionName?: string;
+};
+export type ResolvedDonorAttachment = AttachedDonor &
+  (
+    | { status: 'missing'; options: readonly [] }
+    | { status: 'choose'; options: readonly FlowConnectionReference[] }
+    | { status: 'ready'; connectionName: string; options: readonly FlowConnectionReference[] }
+  );
 
 export type PromptFollowUp =
   | { kind: 'repair'; error: string; previousResponse: string }
@@ -27,7 +61,162 @@ export type PromptInput = {
   followUp?: PromptFollowUp;
   delivery?: PromptDeliveryMode;
   scopeLock?: ScopeLockContract | null;
+  donorActions?: readonly DonorActionTemplate[] | null;
 };
+
+const OPEN_API_STEP_TYPE = /^OpenApiConnection(?:Webhook|Notification)?$/;
+const CONNECTOR_SLUG = /^[\w.-]+$/;
+const API_RESOURCE_PATH =
+  /^(?:\/subscriptions\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?(\/providers\/Microsoft\.(?:PowerApps|Web)(?:\/locations\/[\w-]+)?\/(?:managed)?apis\/([\w.-]+)|\/apis\/([\w.-]+))\/?$/i;
+
+function connectorSlug(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return CONNECTOR_SLUG.test(trimmed) ? trimmed : null;
+}
+
+function normalizeConnectorApiId(apiId: unknown): { apiId: string; connector: string } | null {
+  if (typeof apiId !== 'string') return null;
+  const match = API_RESOURCE_PATH.exec(apiId.trim());
+  const normalizedApiId = match?.[1];
+  const connector = match?.[2] ?? match?.[3];
+  return normalizedApiId && connector ? { apiId: normalizedApiId, connector } : null;
+}
+
+export function connectorFromApiId(apiId: unknown): string | null {
+  return normalizeConnectorApiId(apiId)?.connector ?? null;
+}
+
+export function summarizeConnectionReferences(
+  rawReferences: unknown,
+  definition?: FlowDefinition,
+): FlowConnectionReference[] {
+  const inDef = new Map<string, string>();
+  const collectStep = (step: unknown) => {
+    if (!isRecord(step) || typeof step.type !== 'string' || !OPEN_API_STEP_TYPE.test(step.type))
+      return;
+    if (!isRecord(step.inputs) || !isRecord(step.inputs.host)) return;
+    const rawName = step.inputs.host.connectionName;
+    const connectionName = typeof rawName === 'string' ? rawName.trim() : '';
+    const connector = connectorFromApiId(step.inputs.host.apiId);
+    if (connectionName && connector && !inDef.has(connectionName))
+      inDef.set(connectionName, connector);
+  };
+  if (definition) {
+    if (isRecord(definition.triggers)) {
+      for (const trigger of Object.values(definition.triggers)) collectStep(trigger);
+    }
+    walkExecutableActions(definition.actions, ({ value }) => collectStep(value));
+  }
+  if (rawReferences !== undefined) {
+    if (!isRecord(rawReferences)) return [];
+    const references: FlowConnectionReference[] = [];
+    const seen = new Set<string>();
+    for (const [rawKey, entry] of Object.entries(rawReferences)) {
+      const connectionName = rawKey.trim();
+      if (!connectionName || seen.has(connectionName)) continue;
+      const apiConnector =
+        isRecord(entry) && isRecord(entry.api)
+          ? (connectorSlug(entry.api.name) ?? connectorFromApiId(entry.api.id))
+          : null;
+      const connector =
+        apiConnector ??
+        (isRecord(entry) ? connectorFromApiId(entry.id) : null) ??
+        inDef.get(connectionName) ??
+        null;
+      if (!connector) continue;
+      seen.add(connectionName);
+      references.push({ connectionName, connector });
+    }
+    return references;
+  }
+  return [...inDef.entries()].map(([connectionName, connector]) => ({ connectionName, connector }));
+}
+
+function sanitizeDonorRecord(
+  record: Record<string, unknown>,
+  nextToken: () => string,
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) continue;
+    Object.defineProperty(sanitized, key, {
+      value: sanitizeDonorValue(value, nextToken),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return sanitized;
+}
+
+function sanitizeDonorValue(value: unknown, nextToken: () => string): unknown {
+  if (typeof value === 'string') return nextToken();
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value === null) return null;
+  if (Array.isArray(value))
+    return value.map((item) => (item === undefined ? null : sanitizeDonorValue(item, nextToken)));
+  if (isRecord(value)) return sanitizeDonorRecord(value, nextToken);
+  return null;
+}
+
+export function extractDonorActions(definition: FlowDefinition): DonorActionCandidate[] {
+  const candidates: DonorActionCandidate[] = [];
+  walkExecutableActions(definition.actions, (entry) => {
+    if (entry.type !== 'OpenApiConnection') return;
+    if (!isRecord(entry.value.inputs) || !isRecord(entry.value.inputs.host)) return;
+    const { host, parameters } = entry.value.inputs;
+    const normalized = normalizeConnectorApiId(host.apiId);
+    const operationId = connectorSlug(host.operationId);
+    if (!normalized || !operationId) return;
+    let count = 0;
+    const nextToken = () => `__DONOR_${++count}__`;
+    candidates.push({
+      id: entry.pointer,
+      actionName: entry.name,
+      connector: normalized.connector,
+      apiId: normalized.apiId,
+      operationId,
+      ...(isRecord(parameters) ? { parameters: sanitizeDonorRecord(parameters, nextToken) } : {}),
+    });
+  });
+  return candidates;
+}
+
+export function resolveDonorAttachments(
+  attached: readonly AttachedDonor[],
+  references: readonly FlowConnectionReference[],
+): ResolvedDonorAttachment[] {
+  const uniqueReferences: FlowConnectionReference[] = [];
+  const seen = new Set<string>();
+  for (const ref of references) {
+    const connectionName = ref.connectionName.trim();
+    const connector = ref.connector.trim();
+    if (!connectionName || !connector || seen.has(connectionName)) continue;
+    seen.add(connectionName);
+    uniqueReferences.push({ connectionName, connector });
+  }
+  return attached.slice(0, MAX_DONOR_ACTIONS).map((donor) => {
+    const targetConnector = donor.connector.toLowerCase();
+    const matches = uniqueReferences.filter(
+      (ref) => ref.connector.toLowerCase() === targetConnector,
+    );
+    const [only] = matches;
+    if (matches.length === 0) return { ...donor, status: 'missing', options: [] as const };
+    if (matches.length === 1 && only)
+      return { ...donor, status: 'ready', connectionName: only.connectionName, options: matches };
+    const selected = matches.find((ref) => ref.connectionName === donor.selectedConnectionName);
+    if (selected)
+      return {
+        ...donor,
+        status: 'ready',
+        connectionName: selected.connectionName,
+        options: matches,
+      };
+    return { ...donor, status: 'choose', options: matches };
+  });
+}
 
 export function flowFileStem(flowName: string): string {
   return (
@@ -156,6 +345,51 @@ ${contracts.join('\n')}
 - The local app mechanically rejects any patch operation outside the locked path(s). If the request cannot be satisfied without editing outside the locked path(s), keep "patch" empty and begin "messageMarkdown" with NEEDS_INFORMATION: explaining which outer Scope or action needs to be unlocked.`;
 }
 
+function normalizeDonorTemplates(donors: readonly DonorActionTemplate[]): DonorActionTemplate[] {
+  const templates: DonorActionTemplate[] = [];
+  for (const donor of donors.slice(0, MAX_DONOR_ACTIONS)) {
+    const normalized = normalizeConnectorApiId(donor.apiId);
+    const operationId = connectorSlug(donor.operationId);
+    const connectionName =
+      typeof donor.connectionName === 'string' ? donor.connectionName.trim() : '';
+    if (!normalized || !operationId || !connectionName) continue;
+    templates.push({
+      apiId: normalized.apiId,
+      operationId,
+      connectionName,
+      ...(isRecord(donor.parameters) ? { parameters: donor.parameters } : {}),
+    });
+  }
+  return templates;
+}
+
+function donorShapeRules(donors: readonly DonorActionTemplate[]) {
+  let count = 0;
+  const nextToken = () => `__DONOR_${++count}__`;
+  const skeletons = normalizeDonorTemplates(donors).map((donor) => ({
+    type: 'OpenApiConnection',
+    inputs: {
+      host: {
+        apiId: donor.apiId,
+        operationId: donor.operationId,
+        connectionName: donor.connectionName,
+      },
+      ...(isRecord(donor.parameters)
+        ? { parameters: sanitizeDonorRecord(donor.parameters, nextToken) }
+        : {}),
+    },
+  }));
+  return `REFERENCE_ACTION_SHAPES
+Verified working OpenApiConnection action skeletons from the user's tenant are supplied below as structural references. Every string or expression value inside inputs.parameters has been replaced with a sequential __DONOR_N__ placeholder, and connectionName has already been mapped to the target flow:
+${fence(JSON.stringify(skeletons, null, 2), 'json')}
+
+REFERENCE SHAPE RULES
+- Preserve each used skeleton's verified "type" ("OpenApiConnection"), "inputs.host.apiId", "inputs.host.operationId", target "inputs.host.connectionName", and "inputs.parameters" key structure and primitive value types (booleans, numbers, nulls, arrays, and nested objects). Do not invent unverified connector parameters outside the skeleton or CURRENT_DEFINITION_JSON.
+- Replace every __DONOR_N__ placeholder you use with an actual string literal or valid Power Automate expression for CURRENT_DEFINITION_JSON and the user's request. Never copy or leave any __DONOR_ token anywhere in "patch" (paths, keys, strings, or expressions); the local app mechanically rejects any patch containing "__DONOR_".
+- If a required target value for a __DONOR_N__ slot (such as a site URL, list/table/drive ID, recipient, or business constant) is unknown and cannot be derived from CURRENT_DEFINITION_JSON or the user's request, keep "patch" as [] and begin "messageMarkdown" with NEEDS_INFORMATION: asking for the missing value(s).
+- Because "metadata", "authentication", and "runAfter" were stripped from these skeletons, match CURRENT_DEFINITION_JSON's existing OpenApiConnection authentication convention (for example, "authentication": "@parameters('$authentication')" when "$authentication" is declared in CURRENT_DEFINITION_JSON.parameters) and set valid "runAfter" dependencies in the target scope.`;
+}
+
 function analysis(findings: PromptInput['diagnostics'], attachmentFilename?: string) {
   const lines = findings.map(({ code, subject, path, message }) =>
     `- [${code}] advisory: ${message} (${subject}) at ${path}`.replace(/[\r\n]+/g, ' '),
@@ -268,6 +502,11 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
           : uploadRules,
     );
   if (activeScopeLock) sections.push(scopeLockRules(activeScopeLock));
+  const activeDonors =
+    !isRebase && input.donorActions && input.donorActions.length > 0
+      ? normalizeDonorTemplates(input.donorActions)
+      : [];
+  if (activeDonors.length > 0) sections.push(donorShapeRules(activeDonors));
   if (diagnostics.length) sections.push(analysis(diagnostics, attachmentFilename));
   if (followUp?.kind === 'rebase' && !attachmentFilename) {
     sections.push(

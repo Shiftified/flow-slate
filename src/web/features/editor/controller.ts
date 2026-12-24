@@ -26,10 +26,15 @@ import {
   reviewPatch,
 } from '../../../core/patch-review.js';
 import {
+  type AttachedDonor,
   buildPrompt,
+  MAX_DONOR_ACTIONS,
   type PromptAttachment,
   type PromptDeliveryMode,
   type PromptFollowUp,
+  type ResolvedDonorAttachment,
+  resolveDonorAttachments,
+  summarizeConnectionReferences,
 } from '../../../core/prompt.js';
 import { planRecurrence, type RecurrenceForm } from '../../../core/recurrence.js';
 import { ApiFailure } from '../../api/client.js';
@@ -112,6 +117,7 @@ export class EditorController {
   baseAnchored = true;
   private activeRebase = false;
   private lockedScope = new Set<string>();
+  private donors: AttachedDonor[] = [];
   private pendingChoice: AnswerChoice | undefined;
   uploadState: UploadResult['outcome'] | 'idle' | 'drift' | 'expired' | 'failed' = 'idle';
   uploadError: TransportError | null = null;
@@ -237,6 +243,79 @@ export class EditorController {
     this.pendingChoice = undefined;
     if (!choice) this.answer = previousResponse;
     return this.preparePatch(false, choice);
+  }
+  get connectionReferences() {
+    return (
+      this.document.connectionReferences ??
+      summarizeConnectionReferences(
+        undefined,
+        this.originalAnalysis.ok ? this.originalAnalysis.definition : undefined,
+      )
+    );
+  }
+  get donorAttachments() {
+    return resolveDonorAttachments(this.donors, this.connectionReferences);
+  }
+  get donorsReady() {
+    return this.donorAttachments.every((item) => item.status === 'ready');
+  }
+  get canGenerateFollowUp(): boolean {
+    return !this.busy && this.valid && (this.activeRebase || this.donorsReady);
+  }
+  get rawDonors(): readonly AttachedDonor[] {
+    return this.donors;
+  }
+  isDonorAttached(key: string): boolean {
+    return this.donors.some((item) => item.key === key);
+  }
+  private invalidateDonorPrompt() {
+    this.sentPrompt = null;
+    this.lastAttachment = null;
+    if (this.handoff.kind === 'prompt') {
+      this.restoreDraft();
+      this.clearHandoff();
+    }
+  }
+  toggleDonor(donor: Omit<AttachedDonor, 'selectedConnectionName'>) {
+    if (this.busy || this.document.capability === 'draft') return;
+    if (this.donors.some((item) => item.key === donor.key)) {
+      this.donors = this.donors.filter((item) => item.key !== donor.key);
+    } else if (this.donors.length < MAX_DONOR_ACTIONS) {
+      this.donors = [...this.donors, { ...donor }];
+    } else {
+      return;
+    }
+    this.invalidateDonorPrompt();
+    this.changed();
+  }
+  removeDonor(key: string) {
+    if (this.busy || !this.donors.some((item) => item.key === key)) return;
+    this.donors = this.donors.filter((item) => item.key !== key);
+    this.invalidateDonorPrompt();
+    this.changed();
+  }
+  clearDonors() {
+    if (this.busy || !this.donors.length) return;
+    this.donors = [];
+    this.invalidateDonorPrompt();
+    this.changed();
+  }
+  selectDonorConnection(key: string, connectionName: string) {
+    if (this.busy) return;
+    let updated = false;
+    this.donors = this.donors.map((item) => {
+      if (item.key !== key || item.selectedConnectionName === connectionName) return item;
+      updated = true;
+      return { ...item, selectedConnectionName: connectionName };
+    });
+    if (!updated) return;
+    this.invalidateDonorPrompt();
+    this.changed();
+  }
+  restoreComposeDraft(request: string, donors: readonly AttachedDonor[]) {
+    this.request = request;
+    this.donors = donors.slice(0, MAX_DONOR_ACTIONS).map((item) => ({ ...item }));
+    this.changed();
   }
   get canUndo(): boolean {
     if (this.document.capability === 'draft') return false;
@@ -420,6 +499,7 @@ export class EditorController {
           this.awaitingUploadRepair = false;
           if (fresh.capability === 'draft') {
             this.lockedScope.clear();
+            this.donors = [];
             this.pendingChoice = undefined;
             return;
           }
@@ -430,6 +510,7 @@ export class EditorController {
         }
       }
       this.lockedScope.clear();
+      this.donors = [];
       this.pendingChoice = undefined;
       if (this.modified.getValue() !== text) {
         this.modified.pushStackElement();
@@ -570,6 +651,7 @@ export class EditorController {
     normal = false,
     delivery,
   }: GenerateOptions) {
+    if (!recovery && !(this.activeRebase && !normal) && !this.donorsReady) return Promise.resolve();
     const state = this.handoff;
     const request = this.request;
     let promptRequest = request;
@@ -614,6 +696,23 @@ export class EditorController {
       if (this.request !== request || this.handoff !== state)
         throw new EditorError('STALE_OPERATION');
       if (normal || recovery) this.activeRebase = false;
+      const resolvedDonors =
+        this.activeRebase || recovery === 'designer' ? [] : this.donorAttachments;
+      const readyDonors = resolvedDonors.every(
+        (item): item is Extract<ResolvedDonorAttachment, { status: 'ready' }> =>
+          item.status === 'ready',
+      )
+        ? resolvedDonors
+        : [];
+      const donorActions =
+        readyDonors.length > 0
+          ? readyDonors.map((item) => ({
+              apiId: item.apiId,
+              operationId: item.operationId,
+              connectionName: item.connectionName,
+              ...(item.parameters ? { parameters: item.parameters } : {}),
+            }))
+          : undefined;
       const { text, attachment } = buildPrompt({
         flowName: this.document.name,
         language,
@@ -628,7 +727,9 @@ export class EditorController {
         })),
         ...(followUp ? { followUp } : {}),
         ...(delivery ? { delivery } : {}),
-        ...(this.activeRebase || recovery === 'designer' ? {} : { scopeLock: this.scopeLock }),
+        ...(this.activeRebase || recovery === 'designer'
+          ? {}
+          : { scopeLock: this.scopeLock, ...(donorActions ? { donorActions } : {}) }),
       });
       if (recovery && request && request !== promptRequest) this.suspendedRequest ??= request;
       this.request = promptRequest;
@@ -825,6 +926,14 @@ export class EditorController {
           else if (error.code === 'PATCH_OUTSIDE_SCOPE') {
             this.pendingChoice = choice;
             const diagnostic = `PATCH_OUTSIDE_SCOPE: ${JSON.stringify(error.path)} is outside the locked target scope (${(lockedPointers ?? []).join(', ')}). Keep all operations inside the locked target scope and preserve every outer action and sequence number.`;
+            this.handoff = {
+              kind: 'repair',
+              error: diagnostic,
+              previousResponse: response,
+              ...alternatives,
+            };
+          } else if (error.code === 'PATCH_DONOR_PLACEHOLDER') {
+            const diagnostic = `PATCH_DONOR_PLACEHOLDER: ${JSON.stringify(error.path)} still contains a __DONOR_ placeholder. Replace every __DONOR_N__ slot with a real string literal or expression for CURRENT_DEFINITION_JSON, or return patch: [] with NEEDS_INFORMATION: if a required target value is unknown.`;
             this.handoff = {
               kind: 'repair',
               error: diagnostic,

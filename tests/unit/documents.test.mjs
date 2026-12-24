@@ -604,11 +604,13 @@ test('real local HTTP load and upload routes preserve the write transaction and 
     const document = await opened.json();
     assert.deepEqual(Object.keys(document).sort(), [
       'capability',
+      'connectionReferences',
       'name',
       'pendingText',
       'sessionId',
       'text',
     ]);
+    assert.deepEqual(document.connectionReferences, []);
     const response = await post(ROUTES.upload, {
       account: owner,
       sessionId: document.sessionId,
