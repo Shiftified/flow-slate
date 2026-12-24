@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyzeDefinition } from '../../.cache/node/core/analysis.js';
+import { analyzeDefinition, pairActions } from '../../.cache/node/core/analysis.js';
 
 const text = (actions) =>
   JSON.stringify({ $schema: 'test', contentVersion: '1', triggers: {}, actions }, null, 2);
@@ -252,4 +252,278 @@ test('shadowed duplicate object and array values do not create stale reference f
     assert.deepEqual(result.issues, []);
     assert.equal(result.actions[0].value.inputs, 'retained');
   }
+});
+
+const pairsOf = (before, after) =>
+  pairActions(analyzeDefinition(text(before)), analyzeDefinition(text(after)));
+const pairing = (before, after) =>
+  [...pairsOf(before, after).byBefore.values()]
+    .map(({ before, after, pureRename }) => ({
+      from: before.path.slice(1).join('/'),
+      to: after.path.slice(1).join('/'),
+      pureRename,
+    }))
+    .sort((left, right) => (left.from < right.from ? -1 : 1));
+const compose = (inputs, fields = {}) => ({ type: 'Compose', inputs, ...fields });
+const withId = (id, inputs, fields = {}) =>
+  compose(inputs, { metadata: { operationMetadataId: id }, ...fields });
+const after = (...names) => ({
+  runAfter: Object.fromEntries(names.map((name) => [name, ['Succeeded']])),
+});
+
+test('a unique operationMetadataId pairs an edited step only with the same type and operation', () => {
+  assert.deepEqual(pairing({ Old: withId('m', 1) }, { New: withId('m', 2) }), [
+    { from: 'Old', to: 'New', pureRename: false },
+  ]);
+  const call = (operationId, body) => ({
+    type: 'OpenApiConnection',
+    metadata: { operationMetadataId: 'm' },
+    inputs: { host: { operationId }, body },
+  });
+  assert.equal(pairing({ Old: call('Get', 1) }, { New: call('Get', 2) }).length, 1);
+  assert.equal(pairing({ Old: call('Get', 1) }, { New: call('Send', 1) }).length, 0);
+  assert.equal(
+    pairing({ Old: withId('m', 1) }, { New: { ...withId('m', 1), type: 'Http' } }).length,
+    0,
+  );
+  for (const [left, right] of [
+    [{ A: withId('m', 1), B: withId('m', 2) }, { C: withId('m', 3) }],
+    [{ A: withId('m', 1) }, { C: withId('m', 3), D: withId('m', 4) }],
+  ])
+    assert.deepEqual(pairing(left, right), []);
+});
+
+test('metadata identity overrides a pointer reused by a shifted step', () => {
+  const pairs = pairing(
+    { Step_1: withId('a', 1), Step_2: withId('b', 2), Step_3: withId('c', 3) },
+    {
+      Step_1: withId('a', 1),
+      Step_2: withId('new', 9),
+      Step_3: withId('b', 2),
+      Step_4: withId('c', 3),
+    },
+  );
+  assert.deepEqual(
+    pairs.map(({ from, to }) => [from, to]),
+    [
+      ['Step_1', 'Step_1'],
+      ['Step_2', 'Step_3'],
+      ['Step_3', 'Step_4'],
+    ],
+  );
+  assert.ok(
+    pairs.every(({ pureRename }) => !pureRename),
+    'old names taken by other steps are not plain renames',
+  );
+});
+
+test('renames propagate through every static action reference and runAfter', () => {
+  const chain = (prefix) => ({
+    [`${prefix}_Get`]: compose('source'),
+    [`${prefix}_It's`]: compose(`@outputs('${prefix}_Get')`, after(`${prefix}_Get`)),
+    [`${prefix}_Loop`]: {
+      type: 'Foreach',
+      foreach: `@body('${prefix}_It''s')`,
+      actions: {
+        Item: compose(`@items('${prefix}_Loop')`),
+        Text: compose(`Hi @{actionBody('${prefix}_get')} @{actionOutputs('${prefix}_Get')}`),
+      },
+      ...after(`${prefix}_It's`),
+    },
+    [`${prefix}_Until`]: {
+      type: 'Until',
+      expression: '@equals(1, 1)',
+      actions: { Index: compose(`@iterationIndexes('${prefix}_Until')`) },
+    },
+    [`${prefix}_Final`]: compose(`@result('${prefix}_Loop')`, after(`${prefix}_Loop`)),
+  });
+  const pairs = pairing(chain('010'), chain('020'));
+  assert.equal(pairs.length, 8);
+  assert.ok(
+    pairs.every(({ from, to, pureRename }) => pureRename && to === from.replace('010', '020')),
+  );
+
+  const missed = chain('020');
+  missed['020_Final'].inputs = "@result('020_Get')";
+  assert.equal(
+    pairing(chain('010'), missed).some(({ from }) => from === '010_Final'),
+    false,
+  );
+});
+
+test('a dynamic or newly bound reference never fabricates a structural pair', () => {
+  const dynamic = compose("@outputs(variables('name'))");
+  assert.deepEqual(pairing({ '010_A': dynamic }, { '020_A': dynamic }), []);
+  const dangling = compose("@outputs('Later')");
+  assert.deepEqual(pairing({ '010_A': dangling }, { '020_A': dangling, Later: compose(1) }), []);
+  assert.deepEqual(pairing({ '010_A': dangling }, { '020_A': dangling }), [
+    { from: '010_A', to: '020_A', pureRename: true },
+  ]);
+});
+
+test('bare scopes pair through all of their children or a unique empty stem', () => {
+  const scope = (actions, fields = {}) => ({ type: 'Scope', actions, ...fields });
+  assert.deepEqual(pairing({ Try: scope({}) }, { Catch: scope({}) }), []);
+  assert.deepEqual(pairing({ '010_Try': scope({}) }, { '020_Try': scope({}) }), [
+    { from: '010_Try', to: '020_Try', pureRename: true },
+  ]);
+  assert.deepEqual(
+    pairing({ '010_Try': scope({}) }, { '020_Try': scope({}), '030_Try': scope({}) }),
+    [],
+  );
+  const children = { A: compose('a'), B: compose('b') };
+  assert.deepEqual(pairing({ Old: scope(children) }, { New: scope(children) }), [
+    { from: 'Old', to: 'New', pureRename: true },
+    { from: 'Old/actions/A', to: 'New/actions/A', pureRename: true },
+    { from: 'Old/actions/B', to: 'New/actions/B', pureRename: true },
+  ]);
+  const extended = { ...children, C: compose('c') };
+  assert.deepEqual(pairing({ Old: scope(children) }, { New: scope(extended) }), [
+    { from: 'Old/actions/A', to: 'New/actions/A', pureRename: false },
+    { from: 'Old/actions/B', to: 'New/actions/B', pureRename: false },
+  ]);
+  assert.deepEqual(
+    pairing(
+      { Old: scope(children) },
+      { New: scope({ A: children.A }), Other: scope({ B: children.B }) },
+    ).map(({ from }) => from),
+    ['Old/actions/A', 'Old/actions/B'],
+  );
+  assert.deepEqual(
+    pairing({ Old: scope({}, { description: 'x' }) }, { New: scope({}, { description: 'x' }) }),
+    [{ from: 'Old', to: 'New', pureRename: true }],
+  );
+});
+
+test('inserting a step at the head and renumbering a long sequence keeps every step identity', () => {
+  const sequence = (names) =>
+    Object.fromEntries(
+      names.map((stem, index) => {
+        const name = (position) => `${String(position + 1).padStart(3, '0')}_${names[position]}`;
+        return [
+          name(index),
+          compose(
+            /[1-9]$/.test(stem) ? `@outputs('${name(index - 1)}')` : `value ${stem}`,
+            index ? after(name(index - 1)) : {},
+          ),
+        ];
+      }),
+    );
+  const stems = Array.from({ length: 249 }, (_, index) => `Step${index}`);
+  const pairs = pairing(sequence(stems), sequence(['Inserted', ...stems]));
+  assert.equal(pairs.length, 249);
+  for (const { from, to } of pairs) assert.equal(to.slice(4), from.slice(4));
+  assert.deepEqual(
+    pairs.filter(({ pureRename }) => !pureRename).map(({ from }) => from),
+    ['001_Step0'],
+    'only the first step gained a prerequisite',
+  );
+});
+
+test('equal settings do not pair across stems while a step with the same stem remains', () => {
+  assert.deepEqual(
+    pairing({ '001_Init': compose('x') }, { '001_New': compose('x'), '002_Init': compose('y') }),
+    [],
+  );
+  assert.deepEqual(pairing({ '001_Init': compose('x') }, { '001_New': compose('x') }), [
+    { from: '001_Init', to: '001_New', pureRename: true },
+  ]);
+});
+
+test('a surviving mention of the old name is not a pure rename', () => {
+  const renamed = { New: compose('a') };
+  const mentions = [
+    { Use: compose("@body('OLD')") },
+    { Use: compose(1, after('Old')) },
+    { Outer: { type: 'Scope', description: 'd', actions: { old: compose('nested') } } },
+  ];
+  for (const extra of mentions)
+    assert.deepEqual(
+      pairing({ Old: compose('a') }, { ...renamed, ...extra }),
+      [{ from: 'Old', to: 'New', pureRename: false }],
+      JSON.stringify(extra),
+    );
+});
+
+test('container-like payload keys and container presence count as settings', () => {
+  for (const key of ['actions', 'else', 'cases', 'default']) {
+    const payload = (value) => compose('same', { [key]: { actions: { Fake: compose(value) } } });
+    assert.deepEqual(pairing({ Old: payload(1) }, { New: payload(2) }), [], key);
+    assert.deepEqual(pairing({ Old: payload(1) }, { New: payload(1) }), [
+      { from: 'Old', to: 'New', pureRename: true },
+    ]);
+  }
+  const condition = { type: 'If', expression: '@equals(1, 2)', actions: {} };
+  assert.deepEqual(
+    pairing({ Old: { ...condition, else: { actions: {} } } }, { New: condition }),
+    [],
+  );
+});
+
+test('a step moved to another branch is paired without being a pure rename', () => {
+  const branches = (yes, no) => ({
+    If: { type: 'If', expression: '@equals(1, 2)', actions: yes, else: { actions: no } },
+  });
+  assert.deepEqual(pairing(branches({ A: compose('a') }, {}), branches({}, { A: compose('a') })), [
+    { from: 'If', to: 'If', pureRename: false },
+    { from: 'If/actions/A', to: 'If/else/actions/A', pureRename: false },
+  ]);
+});
+
+test('form data and multipart references fold with a rename only when they follow it', () => {
+  const steps = (name, reference) => ({
+    [name]: compose('source'),
+    Use: compose(`@${reference}`),
+  });
+  for (const call of [
+    (name) => `formDataValue('${name}', 'field')`,
+    (name) => `formDataMultiValues('${name}' , 'field')`,
+    (name) => `multipartBody('${name}', 0)`,
+  ]) {
+    const renamed = (reference) =>
+      pairing(steps('Old', call('Old')), steps('New', reference)).find(
+        ({ from }) => from === 'Old',
+      );
+    assert.equal(renamed(call('New')).pureRename, true, call('New'));
+    assert.equal(renamed(call('Old')).pureRename, false, call('Old'));
+  }
+});
+
+test('references in dynamic object keys follow the same rename rules as values', () => {
+  const steps = (name, ...references) => ({
+    [name]: compose('source'),
+    Rows: {
+      type: 'Select',
+      inputs: {
+        from: '@triggerBody()',
+        select: Object.fromEntries(references.map((key) => [`@{outputs('${key}')}`, '@item()'])),
+      },
+    },
+  });
+  const folded = (...references) =>
+    pairing(steps('Old', 'Old'), steps('New', ...references))
+      .filter(({ from }) => from === 'Old')
+      .map(({ pureRename }) => pureRename);
+  assert.deepEqual(folded('New'), [true]);
+  assert.deepEqual(folded('Old'), [false]);
+
+  const rows = (name, reference) => {
+    const { [name]: source, Rows } = steps(name, reference);
+    return { [name]: source, [`${name}_Rows`]: Rows };
+  };
+  assert.deepEqual(pairing(rows('Old', 'Old'), rows('New', 'New')), [
+    { from: 'Old', to: 'New', pureRename: true },
+    { from: 'Old_Rows', to: 'New_Rows', pureRename: true },
+  ]);
+
+  const { equivalent } = pairsOf(steps('Old', 'Old'), steps('New', 'New'));
+  assert.equal(equivalent({ "@{body('Old')}": 1 }, { "@{body('New')}": 1 }), true);
+  assert.equal(equivalent({ "@{body('Old')}": 1 }, { "@{body('New')}": 2 }), false);
+  assert.equal(
+    equivalent({ "@{body('Old')}": 1, "@{body('OLD')}": 1 }, { "@{body('New')}": 1, other: 1 }),
+    false,
+    'two keys cannot collapse into one',
+  );
+  const dynamic = { "@{body(variables('name'))}": 1 };
+  assert.equal(equivalent(dynamic, { ...dynamic }), true, 'an untouched dynamic key is unchanged');
 });

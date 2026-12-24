@@ -1187,6 +1187,34 @@ a:focus-visible {
 .patch-review-scroll .answer-details {
   margin-block-end: 8px;
 }
+.patch-review-notes {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid #e6cfa3;
+  border-radius: 6px;
+  color: #694105;
+  background: #fdf6e9;
+  font-size: 13px;
+  list-style: none;
+}
+.patch-review-notes :where(li) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.patch-review-notes :where(li > span) {
+  min-width: 0;
+}
+.patch-review-notes :where(svg) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 2px;
+}
 .patch-review-search {
   display: flex;
   align-items: center;
@@ -1253,10 +1281,32 @@ a:focus-visible {
 .analysis-issues li + li {
   border-top: 1px solid #e1e5e8;
 }
-.patch-review-list summary {
+.patch-review-renames {
+  border-block-start: 1px solid #e5e7eb;
+}
+.patch-review-rename-items {
+  margin-inline-start: 16px;
+}
+.patch-review-list summary,
+.patch-review-renames > summary {
   padding: 10px 4px;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+.patch-review-codepoints {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding: 1px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #334155;
+  font:
+    500 12px / 1.4 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  vertical-align: middle;
 }
 .patch-review-kind {
   float: inline-end;
@@ -1636,6 +1686,9 @@ a:focus-visible {
 }
 .graph-modified {
   color: #0078d4;
+}
+.graph-renamed {
+  color: #475969;
 }
 @media (max-width: 900px) {
   .graph-workbench[data-placement="left"] {

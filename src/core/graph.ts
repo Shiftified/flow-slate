@@ -1,8 +1,11 @@
 import {
+  type ActionPairs,
   type ActionRecord,
   type analyzeDefinition,
   jsonPointer,
   type SourceSpan,
+  scopePointer,
+  siblingPointer,
 } from './analysis.js';
 import { isRecord, structurallyEqual } from './definition.js';
 
@@ -26,8 +29,11 @@ export type GraphEdge = {
   statuses: string[];
 };
 export type FlowGraph = { nodes: GraphNode[]; edges: GraphEdge[] };
-export type ChangeKind = 'added' | 'removed' | 'modified' | 'unchanged';
+export type ChangeKind = 'added' | 'removed' | 'modified' | 'renamed' | 'unchanged';
 const containers = new Set(['Scope', 'Foreach', 'Until', 'If', 'Switch']);
+
+const edgeId = ({ source, target, kind, statuses }: Omit<GraphEdge, 'id'>) =>
+  `edge:${JSON.stringify([source, target, kind, statuses])}`;
 
 function connector(value: Record<string, unknown>) {
   const inputs = isRecord(value.inputs) ? value.inputs : null;
@@ -117,7 +123,7 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
       name: action.name,
       kind: containers.has(action.type) ? 'container' : 'action',
       type: action.type,
-      parent: scopes.get(jsonPointer(action.path.slice(0, -1))) ?? action.parent,
+      parent: scopes.get(scopePointer(action)) ?? action.parent,
       raw: action.value,
       span: action.span,
       branch: null,
@@ -133,13 +139,8 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
     statuses: string[] = [],
   ) => {
     if (!byId.has(source) || !byId.has(target) || source === target) return;
-    edges.push({
-      id: `edge:${JSON.stringify([source, target, kind, statuses])}`,
-      source,
-      target,
-      kind,
-      statuses,
-    });
+    const edge = { source, target, kind, statuses };
+    edges.push({ id: edgeId(edge), ...edge });
   };
   for (const action of snapshot.actions) {
     const node = byId.get(action.pointer) as GraphNode;
@@ -148,7 +149,7 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
     for (const name of names) {
       const statuses = dependencies[name];
       addEdge(
-        jsonPointer([...action.path.slice(0, -1), name]),
+        siblingPointer(action, name),
         action.pointer,
         'execution',
         Array.isArray(statuses)
@@ -165,6 +166,23 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
     for (const branch of branches.get(node.id) ?? []) addEdge(node.id, branch.id, 'entry');
   }
   return { nodes, edges };
+}
+
+function renamedCounterparts(before: FlowGraph, after: FlowGraph, pairs: ActionPairs) {
+  const beforeIds = new Set(before.nodes.map((node) => node.id));
+  const afterIds = new Set(after.nodes.map((node) => node.id));
+  const idOnBothSides = (id: string) => beforeIds.has(id) && afterIds.has(id);
+  const counterparts = new Map<string, string>();
+  for (const node of before.nodes) {
+    const owner = node.kind === 'branch' ? node.parent : node.id;
+    const pair = owner === null ? undefined : pairs.byBefore.get(owner);
+    if (!pair?.pureRename) continue;
+    const id = pair.after.pointer + node.id.slice(pair.before.pointer.length);
+    if (!afterIds.has(id) || idOnBothSides(node.id) || idOnBothSides(id)) continue;
+    counterparts.set(node.id, id);
+    counterparts.set(id, node.id);
+  }
+  return counterparts;
 }
 
 function statuses<T extends { id: string }>(
@@ -185,7 +203,10 @@ function statuses<T extends { id: string }>(
   }
   return result;
 }
-export function compareGraphs(before: FlowGraph, after: FlowGraph) {
+export function compareGraphs(before: FlowGraph, after: FlowGraph, pairs?: ActionPairs) {
+  const counterparts = pairs
+    ? renamedCounterparts(before, after, pairs)
+    : new Map<string, string>();
   const nodeChanges = statuses(
     before.nodes,
     after.nodes,
@@ -195,6 +216,15 @@ export function compareGraphs(before: FlowGraph, after: FlowGraph) {
       structurallyEqual(left.raw, right.raw),
   );
   const edgeChanges = statuses(before.edges, after.edges, structurallyEqual);
+  for (const id of counterparts.keys()) nodeChanges.set(id, 'renamed');
+  for (const edge of before.edges) {
+    const source = counterparts.get(edge.source) ?? edge.source;
+    const target = counterparts.get(edge.target) ?? edge.target;
+    const id = edgeId({ ...edge, source, target });
+    if (id === edge.id || edgeChanges.get(id) !== 'added') continue;
+    edgeChanges.set(edge.id, 'renamed');
+    edgeChanges.set(id, 'renamed');
+  }
   const nodes = new Map(before.nodes.map((node) => [node.id, node]));
   const edges = new Map(before.edges.map((edge) => [edge.id, edge]));
   for (const node of after.nodes) {
@@ -214,6 +244,7 @@ export function compareGraphs(before: FlowGraph, after: FlowGraph) {
     union: { nodes: [...nodes.values()], edges: [...edges.values()] } satisfies FlowGraph,
     nodeChanges,
     edgeChanges,
+    counterparts,
     mode: changes.every((change) => change === 'unchanged')
       ? ('identical' as const)
       : changes.includes('modified')

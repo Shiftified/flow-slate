@@ -585,6 +585,7 @@ export function Editor({ account }: { account: Account }) {
             )}
             <PatchReview
               changes={controller.review?.changes ?? null}
+              context={controller.review?.context}
               summary={controller.review?.summary}
               messageMarkdown={controller.review?.messageMarkdown}
               onApply={() => void controller.confirmPatch()}

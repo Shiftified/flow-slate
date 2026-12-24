@@ -40,6 +40,7 @@ export const en = {
   'graph.added': 'Added',
   'graph.removed': 'Removed',
   'graph.modified': 'Modified',
+  'graph.renamed': 'Renamed',
   'graph.unchanged': 'Unchanged',
   'graph.expand': 'Expand selected group',
   'graph.collapse': 'Collapse selected group',
@@ -286,6 +287,19 @@ export const en = {
   'editor.reviewKind.changed': 'Changed',
   'editor.reviewConnection': 'Connection reference',
   'editor.reviewBinding': '{{name}} connection',
+  'editor.reviewRenamedGroup': 'Renamed ({{count}})',
+  'editor.reviewNoteGuardrailRemoved': 'Removed {{setting}} from {{name}}',
+  'editor.reviewNoteGuardrailChanged': 'Changed {{setting}} on {{name}}',
+  'editor.reviewNoteLoopItemChanged':
+    'Changed the enclosing Foreach ({{loop}}) for item() in {{name}}',
+  'editor.reviewNoteLoopItemUnbound': 'Moved item() in {{name}} outside any Foreach',
+  'editor.reviewNoteVariableOverlapSelf':
+    'Parallel loop {{name}} (repetitions: {{repetitions}}) writes to variable {{variable}}',
+  'editor.reviewNoteVariableOverlapBranches':
+    'Concurrent loops ({{loops}}) write to shared variable {{variable}}',
+  'editor.reviewNoteRunAfterChanged':
+    'Changed runAfter statuses for {{name}} → {{prerequisite}} ({{changes}})',
+  'editor.reviewCodepoints': 'Code points: {{codes}}',
   'editor.upload': 'Upload changes',
   'editor.confirmUpload': 'Upload',
   'editor.confirmProviderUpload':

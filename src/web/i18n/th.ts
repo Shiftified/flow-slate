@@ -40,6 +40,7 @@ export const th = {
   'graph.added': 'เพิ่ม',
   'graph.removed': 'ลบ',
   'graph.modified': 'แก้ไข',
+  'graph.renamed': 'เปลี่ยนชื่อแล้ว',
   'graph.unchanged': 'ไม่เปลี่ยนแปลง',
   'graph.expand': 'ขยายกลุ่มที่เลือก',
   'graph.collapse': 'ยุบกลุ่มที่เลือก',
@@ -271,6 +272,18 @@ export const th = {
   'editor.reviewKind.changed': 'แก้ไข',
   'editor.reviewConnection': 'การอ้างอิงการเชื่อมต่อ',
   'editor.reviewBinding': 'การเชื่อมต่อของ {{name}}',
+  'editor.reviewRenamedGroup': 'เปลี่ยนชื่อแล้ว ({{count}})',
+  'editor.reviewNoteGuardrailRemoved': 'ลบการตั้งค่า {{setting}} ของ {{name}}',
+  'editor.reviewNoteGuardrailChanged': 'เปลี่ยนการตั้งค่า {{setting}} ของ {{name}}',
+  'editor.reviewNoteLoopItemChanged': 'Foreach ({{loop}}) ที่ item() ใน {{name}} อ้างอิงมีการเปลี่ยนแปลง',
+  'editor.reviewNoteLoopItemUnbound': 'item() ใน {{name}} ย้ายออกนอก Foreach',
+  'editor.reviewNoteVariableOverlapSelf':
+    '{{name}} ทำงานแบบขนาน (repetitions: {{repetitions}}) และเขียนตัวแปร {{variable}}',
+  'editor.reviewNoteVariableOverlapBranches':
+    'ลูปที่ทำงานขนานกัน ({{loops}}) เขียนตัวแปร {{variable}} เดียวกัน',
+  'editor.reviewNoteRunAfterChanged':
+    'สถานะ runAfter ของ {{name}} → {{prerequisite}} เปลี่ยนแปลง ({{changes}})',
+  'editor.reviewCodepoints': 'รหัสอักขระ: {{codes}}',
   'editor.upload': 'อัปโหลดการแก้ไข',
   'editor.confirmUpload': 'อัปโหลด',
   'editor.confirmProviderUpload':

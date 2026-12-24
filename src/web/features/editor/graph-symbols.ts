@@ -224,7 +224,7 @@ export function nodePaint(
     `<rect x="10" y="${y}" width="${size}" height="${size}" rx="5" fill="${iconFill}"/>`,
     glyphPath(glyph, 13, y + 3, size - 6, '#ffffff'),
   ];
-  const badge = change === 'unchanged' ? null : changes[change];
+  const badge = change === 'unchanged' || change === 'renamed' ? null : changes[change];
   if (badge) {
     const x = width - (disclosure ? 57 : 31);
     const top = (height - 22) / 2;

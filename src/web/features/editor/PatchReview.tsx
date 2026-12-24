@@ -1,18 +1,25 @@
 import { Button } from '@fluentui/react-components';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PatchReviewChange } from '../../../core/patch-review.js';
+import type {
+  PatchReviewChange,
+  PatchReviewContext,
+  ReviewNote,
+  ReviewRename,
+} from '../../../core/patch-review.js';
 import { Icon } from '../../Icons.js';
 import { AnswerDetails } from './AnswerDetails.js';
 
 export function PatchReview({
   changes,
+  context,
   summary,
   messageMarkdown,
   onApply,
   onCancel,
 }: {
   changes: readonly PatchReviewChange[] | null;
+  context?: PatchReviewContext | undefined;
   summary?: string | undefined;
   messageMarkdown?: string | undefined;
   onApply: () => void;
@@ -53,7 +60,8 @@ export function PatchReview({
       {changes && (
         <section className="patch-review-scroll" aria-label={t('editor.reviewChanges')}>
           <AnswerDetails summary={summary} messageMarkdown={messageMarkdown} />
-          <ChangeList changes={changes} compact={compact} />
+          {context && context.notes.length > 0 && <ReviewNotes notes={context.notes} />}
+          <ChangeList changes={changes} context={context} compact={compact} />
         </section>
       )}
       <form method="dialog" className="actions patch-review-actions">
@@ -70,11 +78,65 @@ export function PatchReview({
   );
 }
 
+function ReviewNotes({ notes }: { notes: readonly ReviewNote[] }) {
+  const { t } = useTranslation();
+  function message(note: ReviewNote) {
+    switch (note.kind) {
+      case 'guardrail':
+        return t(
+          note.change === 'removed'
+            ? 'editor.reviewNoteGuardrailRemoved'
+            : 'editor.reviewNoteGuardrailChanged',
+          { name: note.name, setting: note.setting },
+        );
+      case 'loopItem':
+        return note.loop === null
+          ? t('editor.reviewNoteLoopItemUnbound', { name: note.name })
+          : t('editor.reviewNoteLoopItemChanged', { name: note.name, loop: note.loop });
+      case 'variableOverlap':
+        return note.mode.kind === 'self'
+          ? t('editor.reviewNoteVariableOverlapSelf', {
+              name: note.mode.name,
+              repetitions: note.mode.repetitions,
+              variable: note.variable,
+            })
+          : t('editor.reviewNoteVariableOverlapBranches', {
+              loops: note.mode.loops.join(', '),
+              variable: note.variable,
+            });
+      case 'runAfter':
+        return t('editor.reviewNoteRunAfterChanged', {
+          name: note.name,
+          prerequisite: note.prerequisite,
+          changes: [
+            ...note.removed.map((status) => `−${status}`),
+            ...note.added.map((status) => `+${status}`),
+          ].join(', '),
+        });
+    }
+  }
+  return (
+    <ul className="patch-review-notes">
+      {notes.map((note) => {
+        const text = message(note);
+        return (
+          <li key={`${note.path}:${text}`}>
+            <Icon name="warning" />
+            <span>{text}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function ChangeList({
   changes,
+  context,
   compact,
 }: {
   changes: readonly PatchReviewChange[];
+  context?: PatchReviewContext | undefined;
   compact: boolean;
 }) {
   const { t } = useTranslation();
@@ -88,6 +150,9 @@ export function ChangeList({
           JSON.stringify(after)?.toLowerCase().includes(term),
       )
     : changes;
+  const renames = term ? [] : (context?.renames ?? []);
+  const foldedPaths = new Set(renames.flatMap((rename) => [rename.beforePath, rename.afterPath]));
+  const rows = matches.filter((change) => !foldedPaths.has(change.path));
   return (
     <>
       {compact && (
@@ -105,11 +170,30 @@ export function ChangeList({
           </span>
         </div>
       )}
-      <ul className="patch-review-list">
-        {matches.map((change) => (
-          <ChangeRow key={change.path} change={change} compact={compact} />
-        ))}
-      </ul>
+      {rows.length > 0 && (
+        <ul className="patch-review-list">
+          {rows.map((change) => (
+            <ChangeRow
+              key={change.path}
+              change={change}
+              codepoints={context?.codepoints.get(change.path)}
+              compact={compact}
+            />
+          ))}
+        </ul>
+      )}
+      {renames.length > 0 && (
+        <details className="patch-review-renames">
+          <summary>
+            <strong>{t('editor.reviewRenamedGroup', { count: renames.length })}</strong>
+          </summary>
+          <ul className="patch-review-list patch-review-rename-items">
+            {renames.map((rename) => (
+              <RenameRow key={rename.afterPath} rename={rename} />
+            ))}
+          </ul>
+        </details>
+      )}
     </>
   );
 }
@@ -147,16 +231,92 @@ function diffValue(value: unknown, other: unknown) {
   );
 }
 
-function ChangeRow({ change, compact }: { change: PatchReviewChange; compact: boolean }) {
-  const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(
-    () =>
-      (!compact || change.connection) && isShortValue(change.before) && isShortValue(change.after),
-  );
-  const parts = change.path
+function pathParts(path: string) {
+  return path
     .slice(1)
     .split('/')
     .map((part) => part.replaceAll('~1', '/').replaceAll('~0', '~'));
+}
+
+function ChangeValues({
+  change,
+}: {
+  change: Pick<PatchReviewChange, 'before' | 'after' | 'kind'>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <dl className="patch-review-values">
+      {(['before', 'after'] as const).map((side) => {
+        if (
+          (side === 'before' && change.kind === 'added') ||
+          (side === 'after' && change.kind === 'removed')
+        )
+          return null;
+        const before = side === 'before';
+        return (
+          <div key={side} data-side={side}>
+            <dt>
+              <span aria-hidden="true">{before ? '−' : '+'}</span>
+              {t(before ? 'editor.reviewBefore' : 'editor.reviewAfter')}
+            </dt>
+            <dd>
+              <pre>
+                <code>{diffValue(change[side], change[before ? 'after' : 'before'])}</code>
+              </pre>
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+function RenameRow({ rename }: { rename: ReviewRename }) {
+  const [open, setOpen] = useState(false);
+  const parts = pathParts(rename.afterPath);
+  return (
+    <li>
+      <details open={open} onToggle={({ currentTarget }) => setOpen(currentTarget.open)}>
+        <summary>
+          {parts.length > 2 && (
+            <span className="patch-review-parent">{parts.slice(0, -1).join(' / ')} / </span>
+          )}
+          <strong>
+            {rename.beforeName} → {rename.afterName}
+          </strong>
+        </summary>
+        {open && (
+          <>
+            <ChangeValues
+              change={{ before: rename.before, after: rename.after, kind: 'changed' }}
+            />
+            <code className="patch-review-path">
+              {rename.beforePath} → {rename.afterPath}
+            </code>
+          </>
+        )}
+      </details>
+    </li>
+  );
+}
+
+function ChangeRow({
+  change,
+  codepoints,
+  compact,
+}: {
+  change: PatchReviewChange;
+  codepoints: string | undefined;
+  compact: boolean;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(
+    () =>
+      (!compact || change.connection || codepoints !== undefined) &&
+      isShortValue(change.before) &&
+      isShortValue(change.after),
+  );
+  const parts = pathParts(change.path);
   const field = parts.at(-1);
   const binding =
     change.connection &&
@@ -179,35 +339,18 @@ function ChangeRow({ change, compact }: { change: PatchReviewChange; compact: bo
               {t('editor.reviewConnection')}
             </span>
           )}
+          {codepoints !== undefined && (
+            <span className="patch-review-codepoints">
+              {t('editor.reviewCodepoints', { codes: codepoints })}
+            </span>
+          )}
           <span className="patch-review-kind" data-kind={change.kind}>
             {t(`editor.reviewKind.${change.kind}`)}
           </span>
         </summary>
         {expanded && (
           <>
-            <dl className="patch-review-values">
-              {(['before', 'after'] as const).map((side) => {
-                if (
-                  (side === 'before' && change.kind === 'added') ||
-                  (side === 'after' && change.kind === 'removed')
-                )
-                  return null;
-                const before = side === 'before';
-                return (
-                  <div key={side} data-side={side}>
-                    <dt>
-                      <span aria-hidden="true">{before ? '−' : '+'}</span>
-                      {t(before ? 'editor.reviewBefore' : 'editor.reviewAfter')}
-                    </dt>
-                    <dd>
-                      <pre>
-                        <code>{diffValue(change[side], change[before ? 'after' : 'before'])}</code>
-                      </pre>
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
+            <ChangeValues change={change} />
             <code className="patch-review-path">{change.path || t('editor.reviewRoot')}</code>
           </>
         )}
