@@ -60,7 +60,7 @@
 }
 
 .graph-node-section h3 {
-  margin: 0 0 5px;
+  margin: 0 0 4px;
 }
 
 .graph-node-section h3 svg,
@@ -116,7 +116,7 @@
 
 .graph-node-conditions .graph-node-fields > div {
   grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
+  gap: 4px;
 }
 .graph-workbench[data-placement="bottom"] .graph-node-details {
   display: grid;

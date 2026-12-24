@@ -3,10 +3,11 @@
   --ink: #17253d;
   --ink-2: #53606d;
   --ink-3: #445467;
-  --accent: #0078d4;
-  --accent-strong: #004578;
-  --accent-soft: #e6f2fb;
-  --link: #005a9e;
+  --accent: #0f6cbd;
+  --accent-strong: #0f548c;
+  --accent-soft: #ebf3fc;
+  --accent-border: #b4d6fa;
+  --link: #115ea3;
   --surface: #ffffff;
   --surface-subtle: #f8f9fb;
   --surface-muted: #eef1f5;
@@ -23,9 +24,9 @@
   --skeleton-sheen: rgb(255 255 255 / 72%);
   --shadow-popover: 0 4px 14px rgb(15 27 45 / 12%), 0 1px 3px rgb(15 27 45 / 8%);
   --shadow-dialog: 0 12px 32px rgb(15 27 45 / 18%), 0 2px 6px rgb(15 27 45 / 8%);
-  --radius-control: 6px;
-  --radius-surface: 8px;
-  --radius-dialog: 12px;
+  --radius-control: 4px;
+  --radius-surface: 6px;
+  --radius-dialog: 8px;
   --motion-fast: 150ms;
   --motion-page: 250ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -85,7 +86,7 @@ body,
   color: var(--ink);
   font-size: 17px;
   font-weight: 600;
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-control);
   padding-inline: 4px 8px;
   flex: 0 0 auto;
   min-height: 44px;
@@ -115,7 +116,7 @@ body,
   color: var(--ink);
   background: transparent;
   border: 0;
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-control);
   cursor: pointer;
 }
 .icon-button:disabled {
@@ -147,7 +148,7 @@ body,
   min-width: 0;
   height: 44px;
   border: 1px solid var(--border-popover);
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-control);
   background: var(--surface-subtle);
   color: var(--ink);
   padding: 8px 12px 8px 40px;
@@ -156,11 +157,11 @@ body,
 .header-context {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-control);
   background: var(--surface-subtle);
   font-size: 12px;
   white-space: nowrap;
@@ -182,14 +183,14 @@ body,
   text-overflow: ellipsis;
   padding: 2px 4px;
   border: 1px solid var(--border-popover);
-  border-radius: 4px;
+  border-radius: 2px;
 }
 select {
   font: inherit;
   min-height: 44px;
   padding: 8px 12px;
   border: 1px solid var(--border-control);
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink);
 }
@@ -353,7 +354,7 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   min-height: 34px;
   padding: 4px 6px;
   border: 1px solid transparent;
@@ -369,7 +370,7 @@ select {
 }
 .account-language-option[aria-pressed="true"] {
   background: var(--accent-soft);
-  border-color: #9ec5e8;
+  border-color: var(--accent-border);
   color: var(--accent-strong);
   font-weight: 600;
 }
@@ -532,7 +533,6 @@ h1 {
 }
 .inspect {
   min-height: 44px;
-  border-radius: 8px;
   margin-top: 20px;
 }
 .result {
@@ -541,7 +541,7 @@ h1 {
   overflow-wrap: anywhere;
 }
 select:focus-visible {
-  outline: 2px solid #0078d4;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 @media (max-width: 540px) {
@@ -639,7 +639,7 @@ select:focus-visible {
 .account-switching-content {
   justify-items: center;
   text-align: center;
-  gap: 18px;
+  gap: 16px;
 }
 .account-boot-status {
   display: grid;
@@ -760,14 +760,14 @@ tbody tr:hover {
   background: #f5f7fa;
 }
 a {
-  color: #005a9e;
+  color: var(--link);
   text-decoration: none;
 }
 a:hover {
   text-decoration: underline;
 }
 a:focus-visible {
-  outline: 2px solid #0078d4;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .row-detail {
@@ -823,7 +823,7 @@ a:focus-visible {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   color: #53606d;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -946,8 +946,8 @@ a:focus-visible {
 .editor-code-gutter {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 14px 10px;
+  gap: 12px;
+  padding: 12px 10px;
   background: var(--surface-subtle);
   border-inline-end: 1px solid var(--border);
 }
@@ -956,13 +956,13 @@ a:focus-visible {
   height: 11px;
   width: 18px;
   margin-inline-start: auto;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 .editor-code-lines {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 12px 16px;
   min-width: 0;
 }
 .editor-code-line {
@@ -974,7 +974,7 @@ a:focus-visible {
 .editor-code-line > span {
   display: block;
   height: 11px;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 .editor-workflow-skeleton {
   gap: 0;
@@ -1135,7 +1135,7 @@ a:focus-visible {
 }
 .account-actions button:focus-visible,
 .exit-confirm button:focus-visible {
-  outline: 2px solid #0078d4;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .leave-dialog,
@@ -1193,7 +1193,7 @@ a:focus-visible {
   margin: 0 0 8px;
   padding: 8px 12px;
   border: 1px solid #e6cfa3;
-  border-radius: 6px;
+  border-radius: var(--radius-surface);
   color: #694105;
   background: #fdf6e9;
   font-size: 13px;
@@ -1239,7 +1239,7 @@ a:focus-visible {
   font: inherit;
 }
 .patch-review-search:focus-within {
-  box-shadow: inset 0 -2px #0067b8;
+  box-shadow: inset 0 -2px var(--accent);
 }
 .patch-review-search :where(input:focus) {
   outline: none;
@@ -1298,7 +1298,7 @@ a:focus-visible {
   margin-inline-start: 8px;
   padding: 1px 6px;
   border: 1px solid #cbd5e1;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   background: #f1f5f9;
   color: #334155;
   font:
@@ -1321,7 +1321,7 @@ a:focus-visible {
   display: grid;
   grid-template-columns: 6.5em minmax(0, 1fr);
   align-items: baseline;
-  padding: 5px 0;
+  padding: 4px 0;
 }
 .patch-review-values dt {
   display: flex;
@@ -1642,7 +1642,7 @@ a:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-block: 5px;
+  padding-block: 4px;
   margin-bottom: 10px;
   border-bottom: 1px solid #dfe4e8;
   position: sticky;
@@ -1655,7 +1655,7 @@ a:focus-visible {
 }
 .graph-properties {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 .graph-detail-side {
   min-width: 0;
@@ -1685,7 +1685,7 @@ a:focus-visible {
   color: #a4262c;
 }
 .graph-modified {
-  color: #0078d4;
+  color: var(--link);
 }
 .graph-renamed {
   color: #475969;
@@ -1742,7 +1742,7 @@ a:focus-visible {
   }
   .header-search input {
     font-size: 12px;
-    padding-left: 30px;
+    padding-left: 32px;
   }
   .header-search > svg {
     left: 8px;
@@ -1892,7 +1892,7 @@ a:focus-visible {
   outline-offset: 1px;
 }
 .browse-facet[data-active="true"] .browse-facet-control {
-  border-color: #9ec5e8;
+  border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 .browse-facet[data-active="true"] .browse-facet-icon {
@@ -1922,7 +1922,7 @@ a:focus-visible {
   max-width: 100%;
   min-height: 34px;
   height: 34px;
-  padding: 4px 26px 4px 30px;
+  padding: 4px 28px 4px 32px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -1943,7 +1943,7 @@ a:focus-visible {
 }
 .browse-facet-shimmer {
   position: absolute;
-  inset: 10px 28px 10px 30px;
+  inset: 10px 28px 10px 32px;
   border-radius: 4px;
   pointer-events: none;
 }
@@ -1971,7 +1971,7 @@ a:focus-visible {
 }
 .browse-filter-options .browse-filter-trigger[aria-expanded="true"] {
   background: var(--accent-soft);
-  border-color: #9ec5e8;
+  border-color: var(--accent-border);
   color: var(--accent-strong);
 }
 .browse-list {
@@ -2095,7 +2095,7 @@ a:focus-visible {
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 1px 7px;
+  padding: 2px 8px;
   flex-shrink: 0;
 }
 .browse-row mark {
@@ -2203,7 +2203,7 @@ a:focus-visible {
   }
 }
 .browse-trigger-fact {
-  color: #174a75;
+  color: var(--accent-strong);
 }
 .browse-trigger-placeholder {
   display: block;
@@ -2340,8 +2340,8 @@ a:focus-visible {
   .filter-count {
     flex-shrink: 0;
     font-size: 11px;
-    border-radius: 10px;
-    padding: 1px 5px;
+    border-radius: 999px;
+    padding: 2px 6px;
     background: var(--accent-soft);
     color: var(--accent-strong);
   }
@@ -2352,7 +2352,7 @@ a:focus-visible {
     left: 0;
     right: 0;
     z-index: 15;
-    padding: 14px;
+    padding: 12px;
     gap: 12px;
     border: 1px solid var(--border-popover);
     border-radius: var(--radius-surface);
@@ -2393,7 +2393,7 @@ a:focus-visible {
     height: 44px;
   }
   .browse-facet-shimmer {
-    inset: 14px 28px 14px 30px;
+    inset: 14px 28px 14px 32px;
   }
   .browse-row-main {
     padding-inline: 4px;

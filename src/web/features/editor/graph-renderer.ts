@@ -147,17 +147,17 @@ const styles: NonNullable<cytoscape.CytoscapeOptions['style']> = [
       opacity: 0.78,
     },
   },
-  { selector: 'node.hovered', style: { 'background-color': '#ecf5ff', 'border-color': '#4287c5' } },
-  { selector: 'node.chosen', style: { 'background-color': '#dbeeff', 'border-color': '#005a9e' } },
+  { selector: 'node.hovered', style: { 'background-color': '#ebf3fc', 'border-color': '#2886de' } },
+  { selector: 'node.chosen', style: { 'background-color': '#cfe4fa', 'border-color': '#0f6cbd' } },
   {
     selector: 'node[structural="yes"].hovered',
     style: {
       'background-gradient-stop-colors': (
         element: cytoscape.NodeSingular | cytoscape.EdgeSingular,
       ) => [
-        '#ecf5ff',
-        '#ecf5ff',
-        '#a7c8e6',
+        '#ebf3fc',
+        '#ebf3fc',
+        '#b4d6fa',
         String(element.data('body')),
         String(element.data('body')),
       ],
@@ -169,9 +169,9 @@ const styles: NonNullable<cytoscape.CytoscapeOptions['style']> = [
       'background-gradient-stop-colors': (
         element: cytoscape.NodeSingular | cytoscape.EdgeSingular,
       ) => [
-        '#dbeeff',
-        '#dbeeff',
-        '#81acd5',
+        '#cfe4fa',
+        '#cfe4fa',
+        '#77b7f7',
         String(element.data('body')),
         String(element.data('body')),
       ],
