@@ -12,12 +12,12 @@ Use this guide when editing Thai copy by hand or with an AI assistant. [Issue #1
 
 [PR #2](https://github.com/Shiftified/flow-slate/pull/2) and [PR #5](https://github.com/Shiftified/flow-slate/pull/5) used different terms. Both columns below are examples. Neither is a rule for all contexts. Until a decision is recorded, leave unrelated occurrences as they are.
 
-| Context | Wording in PR #2 | Wording in PR #5 |
-| --- | --- | --- |
-| Power Automate flow in prose | Flow | โฟลว์ |
-| Power Automate action in prose | Action | แอ็กชัน |
-| Link to release notes | Release Notes | บันทึกการเปลี่ยนแปลง |
-| Link to third-party notices | Third-party Software | ประกาศซอฟต์แวร์บุคคลที่สาม |
+| Context                        | Wording in PR #2     | Wording in PR #5      |
+| ------------------------------ | -------------------- | --------------------- |
+| Power Automate flow in prose   | Flow                 | โฟลว์                  |
+| Power Automate action in prose | Action               | แอ็กชัน                 |
+| Link to release notes          | Release Notes        | บันทึกการเปลี่ยนแปลง      |
+| Link to third-party notices    | Third-party Software | ประกาศซอฟต์แวร์บุคคลที่สาม |
 
 For each decision, record the preferred wording, where it applies, the reviewer’s reason if given, and a link to the review. A preference for a documentation link does not authorize renaming a UI control.
 
