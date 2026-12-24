@@ -112,15 +112,21 @@ export function scanExpressionString(value: string) {
   const regions = expressionRanges(value);
   const references: { name: string; argStart: number; argEnd: number }[] = [];
   const comparisonLiterals: { value: string; rawStart: number; rawEnd: number }[] = [];
+  const variableReferences: string[] = [];
+  const resultReferences: string[] = [];
   let uncertainActionReferences = regions.uncertain;
+  let uncertainVariableReferences = regions.uncertain;
   let hasItemCall = false;
+  let hasTriggerReference = false;
   for (const [start, end] of regions.ranges) {
     const enclosing: ('comparison' | 'other')[] = [];
     for (let index = start; index < end; ) {
       if (value[index] === "'") {
         const quoted = quotedEnd(value, index);
-        if (!quoted.closed) uncertainActionReferences = true;
-        else if (enclosing.at(-1) === 'comparison')
+        if (!quoted.closed) {
+          uncertainActionReferences = true;
+          uncertainVariableReferences = true;
+        } else if (enclosing.at(-1) === 'comparison')
           comparisonLiterals.push({
             value: unquote(value.slice(index, quoted.end)),
             rawStart: index,
@@ -154,6 +160,8 @@ export function scanExpressionString(value: string) {
       enclosing.push(isComparison ? 'comparison' : 'other');
       if (!standalone) continue;
       if (functionName === 'item') hasItemCall ||= value[index] === ')';
+      if (['trigger', 'triggeroutputs', 'triggerbody'].includes(functionName))
+        hasTriggerReference = true;
       const takesSecondArgument = TWO_ARG_ACTION_FUNCTIONS.has(functionName);
       const isActionReference = takesSecondArgument || ACTION_REFERENCE_FUNCTIONS.has(functionName);
       if (!isActionReference && functionName !== 'variables' && functionName !== 'parameters')
@@ -161,17 +169,32 @@ export function scanExpressionString(value: string) {
       const quoted = value[index] === "'" ? quotedEnd(value, index) : null;
       const argumentEnd = takesSecondArgument ? /^\s*,/ : /^\s*\)/;
       if (quoted?.closed && argumentEnd.test(value.slice(quoted.end, end))) {
-        if (isActionReference)
+        const unquoted = unquote(value.slice(index, quoted.end));
+        if (isActionReference) {
           references.push({
-            name: unquote(value.slice(index, quoted.end)),
+            name: unquoted,
             argStart: index,
             argEnd: quoted.end,
           });
+          if (functionName === 'result') resultReferences.push(unquoted);
+        } else if (functionName === 'variables') {
+          variableReferences.push(unquoted);
+        }
         index = quoted.end;
       } else if (isActionReference) uncertainActionReferences = true;
+      else if (functionName === 'variables') uncertainVariableReferences = true;
     }
   }
-  return { references, comparisonLiterals, uncertainActionReferences, hasItemCall };
+  return {
+    references,
+    comparisonLiterals,
+    uncertainActionReferences,
+    hasItemCall,
+    variableReferences,
+    uncertainVariableReferences,
+    resultReferences,
+    hasTriggerReference,
+  };
 }
 
 export function mapExpressionActionReferences(

@@ -4,6 +4,8 @@ import { analyzeDefinition } from '../../.cache/node/core/analysis.js';
 import { applyAnswer } from '../../.cache/node/core/patch.js';
 import {
   reviewPatchChanges as compare,
+  hasTerminateChange,
+  reviewPatch,
   reviewPatchContext,
   reviewUploadConnections,
 } from '../../.cache/node/core/patch-review.js';
@@ -844,4 +846,206 @@ test('codepoint notes on renamed steps attach to their enclosing review row', ()
     [...contextOf(trigger('A\u3000B'), trigger('A B')).codepoints],
     [['/triggers/Start/conditions', 'U+3000 → U+0020']],
   );
+});
+
+test('reviewPatch populates reachability for multi-action, deleted-writer, and Terminate edits, and returns null for connections-only, pure-rename, and 1-action edits', () => {
+  const analyzeFlow = (fields) => analyzeDefinition(JSON.stringify(flow(fields)));
+
+  const connectionsBefore = analyzeFlow({
+    parameters: { $connections: { defaultValue: { sp: { id: 'old' } } } },
+    actions: { '010_A': compose('same'), '020_B': compose('same', runAfter('010_A', 'Succeeded')) },
+  });
+  const connectionsAfter = analyzeFlow({
+    parameters: { $connections: { defaultValue: { sp: { id: 'new' } } } },
+    actions: { '010_A': compose('same'), '020_B': compose('same', runAfter('010_A', 'Succeeded')) },
+  });
+  assert.equal(reviewPatch(connectionsBefore, connectionsAfter).context.reachability, null);
+
+  const renameBefore = analyzeFlow({
+    actions: {
+      '010_Get': compose('source'),
+      '020_Stop': {
+        type: 'Terminate',
+        inputs: { runStatus: 'Failed' },
+        ...runAfter('010_Get', 'Failed'),
+      },
+    },
+  });
+  const renameAfter = analyzeFlow({
+    actions: {
+      '001_Get': compose('source'),
+      '002_Stop': {
+        type: 'Terminate',
+        inputs: { runStatus: 'Failed' },
+        ...runAfter('001_Get', 'Failed'),
+      },
+    },
+  });
+  assert.equal(hasTerminateChange(renameBefore, renameAfter), false);
+  assert.equal(reviewPatch(renameBefore, renameAfter).context.reachability, null);
+
+  const singleBefore = analyzeFlow({ actions: { Only: compose('v1') } });
+  const singleAfter = analyzeFlow({ actions: { Only: compose('v2') } });
+  assert.equal(reviewPatch(singleBefore, singleAfter).context.reachability, null);
+
+  const singleTermAfter = analyzeFlow({
+    actions: { Only: { type: 'Terminate', inputs: { runStatus: 'Cancelled' } } },
+  });
+  assert.equal(hasTerminateChange(singleBefore, singleTermAfter), true);
+  assert.equal(
+    reviewPatch(singleBefore, singleTermAfter).context.reachability?.terminateChanged,
+    true,
+  );
+
+  const multiBefore = analyzeFlow({
+    actions: {
+      '001_Before': compose('untouched'),
+      '010_If': {
+        type: 'If',
+        expression: '@equals(1, 1)',
+        ...runAfter('001_Before', 'Succeeded'),
+        actions: { '011_BranchA': compose('a') },
+        else: { actions: { '012_BranchB': compose('b') } },
+      },
+      '020_Edit': compose('old', runAfter('010_If', 'Succeeded')),
+      '030_ReadEdit': compose("@outputs('020_Edit')", runAfter('020_Edit', 'Succeeded')),
+      '040_Send': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: { apiId: '/apis/shared_office365', operationId: 'SendEmailV2' },
+          body: 'notify',
+        },
+        ...runAfter('030_ReadEdit', 'Succeeded'),
+      },
+    },
+  });
+  const multiAfter = analyzeFlow({
+    actions: {
+      ...JSON.parse(multiBefore.text).actions,
+      '020_Edit': compose('new', runAfter('010_If', 'Succeeded')),
+    },
+  });
+  const multiReach = reviewPatch(multiBefore, multiAfter).context.reachability;
+  assert.ok(multiReach);
+  assert.equal(multiReach.terminateChanged, false);
+  assert.deepEqual(multiReach.originPointers, ['/actions/020_Edit']);
+  assert.deepEqual(
+    multiReach.data.map((item) => item.name),
+    ['030_ReadEdit'],
+  );
+  assert.deepEqual(
+    multiReach.controlOnly.map((item) => [item.name, item.boundary, item.operationLabel]),
+    [['040_Send', 'external', 'shared_office365 · SendEmailV2']],
+  );
+  assert.deepEqual(
+    multiReach.unreachable.map((item) => item.name),
+    ['001_Before', '010_If', '011_BranchA', '012_BranchB'],
+  );
+
+  const conditionEdited = analyzeFlow({
+    actions: {
+      ...JSON.parse(multiBefore.text).actions,
+      '010_If': {
+        ...JSON.parse(multiBefore.text).actions['010_If'],
+        expression: '@equals(1, 2)',
+      },
+    },
+  });
+  const condReach = reviewPatch(multiBefore, conditionEdited).context.reachability;
+  assert.deepEqual(condReach?.originPointers, ['/actions/010_If']);
+  assert.deepEqual(
+    condReach?.controlOnly.map((item) => item.name),
+    ['011_BranchA', '012_BranchB', '020_Edit', '030_ReadEdit', '040_Send'],
+  );
+
+  const writerBefore = analyzeFlow({
+    actions: {
+      '001_Init': {
+        type: 'InitializeVariable',
+        inputs: { variables: [{ name: 'StatusText', type: 'string', value: 'draft' }] },
+      },
+      '010_SetStatus': {
+        type: 'SetVariable',
+        inputs: { name: 'StatusText', value: 'approved' },
+        ...runAfter('001_Init', 'Succeeded'),
+      },
+      '020_ReadStatus': compose("@variables('statustext')", runAfter('001_Init', 'Succeeded')),
+      '030_Unrelated': compose('plain', runAfter('001_Init', 'Succeeded')),
+    },
+  });
+  const writerRemovedAfter = analyzeFlow({
+    actions: {
+      '001_Init': JSON.parse(writerBefore.text).actions['001_Init'],
+      '020_ReadStatus': JSON.parse(writerBefore.text).actions['020_ReadStatus'],
+      '030_Unrelated': JSON.parse(writerBefore.text).actions['030_Unrelated'],
+    },
+  });
+  const removedWriterReach = reviewPatch(writerBefore, writerRemovedAfter).context.reachability;
+  assert.ok(removedWriterReach);
+  assert.deepEqual(removedWriterReach.originPointers, []);
+  assert.deepEqual(
+    removedWriterReach.data.map((item) => item.name),
+    ['020_ReadStatus'],
+  );
+
+  const termBase = analyzeFlow({
+    actions: {
+      '010_Work': compose('ok'),
+      '020_If': {
+        type: 'If',
+        expression: '@true',
+        ...runAfter('010_Work', 'Succeeded'),
+        actions: {
+          '021_Stop': { type: 'Terminate', inputs: { runStatus: 'Failed' } },
+        },
+        else: { actions: {} },
+      },
+    },
+  });
+  const termRemoved = analyzeFlow({
+    actions: {
+      '010_Work': compose('ok'),
+      '020_If': {
+        type: 'If',
+        expression: '@true',
+        ...runAfter('010_Work', 'Succeeded'),
+        actions: {},
+        else: { actions: {} },
+      },
+    },
+  });
+  const termStatusChanged = analyzeFlow({
+    actions: {
+      '010_Work': compose('ok'),
+      '020_If': {
+        type: 'If',
+        expression: '@true',
+        ...runAfter('010_Work', 'Succeeded'),
+        actions: {
+          '021_Stop': { type: 'Terminate', inputs: { runStatus: 'Cancelled' } },
+        },
+        else: { actions: {} },
+      },
+    },
+  });
+  const termMovedBranch = analyzeFlow({
+    actions: {
+      '010_Work': compose('ok'),
+      '020_If': {
+        type: 'If',
+        expression: '@true',
+        ...runAfter('010_Work', 'Succeeded'),
+        actions: {},
+        else: {
+          actions: {
+            '021_Stop': { type: 'Terminate', inputs: { runStatus: 'Failed' } },
+          },
+        },
+      },
+    },
+  });
+  for (const variant of [termRemoved, termStatusChanged, termMovedBranch]) {
+    assert.equal(hasTerminateChange(termBase, variant), true);
+    assert.equal(reviewPatch(termBase, variant).context.reachability?.terminateChanged, true);
+  }
 });

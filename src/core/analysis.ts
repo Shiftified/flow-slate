@@ -457,7 +457,7 @@ function withEmptiedChildActions(value: unknown) {
   return { ...value, actions: Object.fromEntries(malformed) };
 }
 
-function ownActionConfig({ type, value }: ActionRecord): Record<string, unknown> {
+export function ownActionConfig({ type, value }: ActionRecord): Record<string, unknown> {
   const config = { ...value };
   delete config.runAfter;
   if (EXECUTABLE_CONTAINERS.has(type)) Object.assign(config, withEmptiedChildActions(config));
@@ -806,6 +806,13 @@ function markPureRenames(
   }
 }
 
+export function keptContainerBranches(
+  before: Analysis,
+  pairs: ActionPairs,
+): ReadonlySet<ActionPair | undefined> {
+  return pairsKeepingContainerBranch(indexActions(before), pairs.byBefore);
+}
+
 export function pairActions(before: Analysis, after: Analysis): ActionPairs {
   const beforeIndex = indexActions(before);
   const afterIndex = indexActions(after);
@@ -819,4 +826,631 @@ export function pairActions(before: Analysis, after: Analysis): ActionPairs {
   if ([...byBefore.values()].some((pair) => pair.before.pointer !== pair.after.pointer))
     markPureRenames(beforeIndex, afterIndex, pairs, referencedActionNames(after));
   return pairs;
+}
+
+const isContainerActionType = (type: string) =>
+  EXECUTABLE_CONTAINERS.has(type) || type === 'Switch';
+
+const OWN_ITEM_INPUTS = new Map([
+  ['Select', 'select'],
+  ['Query', 'where'],
+  ['Table', 'columns'],
+]);
+
+const VARIABLE_READ_WRITE_TYPES = new Set([
+  'IncrementVariable',
+  'DecrementVariable',
+  'AppendToStringVariable',
+  'AppendToArrayVariable',
+]);
+
+export type ScannedStepUsage = {
+  referencedActions: string[];
+  resultTargets: string[];
+  readVariables: string[];
+  initializedVariables: string[];
+  writtenVariables: string[];
+  usesTrigger: boolean;
+  usesLoopItem: boolean;
+  uncertain: boolean;
+};
+
+function createEmptyStepUsage(): ScannedStepUsage {
+  return {
+    referencedActions: [],
+    resultTargets: [],
+    readVariables: [],
+    initializedVariables: [],
+    writtenVariables: [],
+    usesTrigger: false,
+    usesLoopItem: false,
+    uncertain: false,
+  };
+}
+
+function scanValueExpressions(value: unknown, countLoopItem: boolean, target: ScannedStepUsage) {
+  const scanText = (text: string) => {
+    const scanned = scanExpressionString(text);
+    for (const reference of scanned.references) target.referencedActions.push(reference.name);
+    for (const name of scanned.resultReferences) target.resultTargets.push(name);
+    for (const variable of scanned.variableReferences) target.readVariables.push(variable);
+    if (scanned.hasTriggerReference) target.usesTrigger = true;
+    if (countLoopItem && scanned.hasItemCall) target.usesLoopItem = true;
+    if (scanned.uncertainActionReferences || scanned.uncertainVariableReferences)
+      target.uncertain = true;
+  };
+  if (typeof value === 'string') {
+    scanText(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) scanValueExpressions(item, countLoopItem, target);
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      scanText(key);
+      scanValueExpressions(child, countLoopItem, target);
+    }
+  }
+}
+
+export function scanActionUsage(action: ActionRecord): ScannedStepUsage {
+  const usage = createEmptyStepUsage();
+  const config = ownActionConfig(action);
+  const ownItemKey = OWN_ITEM_INPUTS.get(action.type);
+  for (const [key, child] of Object.entries(config)) {
+    scanValueExpressions(key, true, usage);
+    if (key === 'inputs' && ownItemKey && isRecord(child)) {
+      for (const [inputKey, inputValue] of Object.entries(child)) {
+        scanValueExpressions(inputKey, true, usage);
+        scanValueExpressions(inputValue, inputKey !== ownItemKey, usage);
+      }
+    } else {
+      scanValueExpressions(child, true, usage);
+    }
+  }
+  const { inputs } = action.value;
+  if (isRecord(inputs)) {
+    if (action.type === 'InitializeVariable' && Array.isArray(inputs.variables)) {
+      for (const entry of inputs.variables) {
+        if (!isRecord(entry) || typeof entry.name !== 'string' || !entry.name) continue;
+        if (entry.name.startsWith('@')) usage.uncertain = true;
+        else {
+          usage.initializedVariables.push(entry.name);
+          usage.writtenVariables.push(entry.name);
+        }
+      }
+    }
+    if (VARIABLE_WRITE_TYPES.has(action.type) && typeof inputs.name === 'string' && inputs.name) {
+      if (inputs.name.startsWith('@')) usage.uncertain = true;
+      else {
+        usage.writtenVariables.push(inputs.name);
+        if (VARIABLE_READ_WRITE_TYPES.has(action.type)) usage.readVariables.push(inputs.name);
+      }
+    }
+  }
+  return usage;
+}
+
+function scanTriggerUsage(trigger: Record<string, unknown>): ScannedStepUsage {
+  const usage = createEmptyStepUsage();
+  scanValueExpressions(trigger, false, usage);
+  return usage;
+}
+
+export type ScopeLockTarget = {
+  pointer: string;
+  name: string;
+  type: string;
+  isContainer: boolean;
+};
+export type ScopeLockOutputContract = {
+  name: string;
+  pointer: string;
+  referencedBy: string[];
+};
+export type ScopeLockVariableContract = {
+  name: string;
+  initializedInside: boolean;
+  referencedOutside: string[];
+};
+export type ScopeLockContract = {
+  targets: ScopeLockTarget[];
+  referencedOutputs: ScopeLockOutputContract[];
+  sharedVariables: ScopeLockVariableContract[];
+  uncertainReferences: boolean;
+};
+
+export function normalizeScopeLock(analysis: Analysis, pointers: Iterable<string>): string[] {
+  const requested = new Set(pointers);
+  const valid = analysis.actions
+    .map((action) => action.pointer)
+    .filter((pointer) => requested.has(pointer));
+  return valid.filter(
+    (pointer) => !valid.some((other) => other !== pointer && pointer.startsWith(`${other}/`)),
+  );
+}
+
+export function toggleScopeLockPointers(
+  analysis: Analysis,
+  current: ReadonlySet<string>,
+  targetPointer: string,
+): Set<string> {
+  if (!analysis.actions.some((action) => action.pointer === targetPointer)) return new Set(current);
+  const next = new Set(normalizeScopeLock(analysis, current));
+  if (next.has(targetPointer)) {
+    next.delete(targetPointer);
+    return next;
+  }
+  for (const pointer of next) {
+    if (pointer.startsWith(`${targetPointer}/`) || targetPointer.startsWith(`${pointer}/`))
+      next.delete(pointer);
+  }
+  next.add(targetPointer);
+  return new Set(normalizeScopeLock(analysis, next));
+}
+
+export function describeScopeLock(
+  analysis: Analysis,
+  lockedPointers: Iterable<string>,
+): ScopeLockContract | null {
+  const roots = normalizeScopeLock(analysis, lockedPointers);
+  if (!roots.length) return null;
+  const byPointer = new Map(analysis.actions.map((action) => [action.pointer, action]));
+  const isInside = (pointer: string) =>
+    roots.some((root) => pointer === root || pointer.startsWith(`${root}/`));
+  const inside = analysis.actions.filter((action) => isInside(action.pointer));
+  const outside = analysis.actions.filter((action) => !isInside(action.pointer));
+  const triggers = Object.entries(analysis.definition.triggers).filter(
+    (entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]),
+  );
+
+  const targets: ScopeLockTarget[] = roots.map((pointer) => {
+    const action = byPointer.get(pointer) as ActionRecord;
+    return {
+      pointer,
+      name: action.name,
+      type: action.type,
+      isContainer: isContainerActionType(action.type),
+    };
+  });
+
+  const insideByName = new Map<string, ActionRecord>();
+  for (const action of inside) {
+    const key = action.name.toLowerCase();
+    if (!insideByName.has(key)) insideByName.set(key, action);
+  }
+
+  const insideVariables = new Map<string, { name: string; initializedInside: boolean }>();
+  for (const action of inside) {
+    const usage = scanActionUsage(action);
+    for (const name of usage.initializedVariables) {
+      const key = name.toLowerCase();
+      insideVariables.set(key, { name, initializedInside: true });
+    }
+    for (const name of [...usage.writtenVariables, ...usage.readVariables]) {
+      const key = name.toLowerCase();
+      if (!insideVariables.has(key)) insideVariables.set(key, { name, initializedInside: false });
+    }
+  }
+
+  const outputReferencingOwners = new Map<string, Set<string>>();
+  const recordOutputOwner = (target: ActionRecord, ownerName: string) => {
+    let owners = outputReferencingOwners.get(target.pointer);
+    if (!owners) {
+      owners = new Set();
+      outputReferencingOwners.set(target.pointer, owners);
+    }
+    owners.add(ownerName);
+  };
+
+  const outsideVariables = new Map<string, { declaredName?: string; owners: Set<string> }>();
+  const recordOutsideVariable = (name: string, ownerName: string, declared = false) => {
+    const key = name.toLowerCase();
+    let entry = outsideVariables.get(key);
+    if (!entry) {
+      entry = { owners: new Set() };
+      outsideVariables.set(key, entry);
+    }
+    if (declared && entry.declaredName === undefined) entry.declaredName = name;
+    entry.owners.add(ownerName);
+  };
+
+  let uncertainReferences = false;
+  for (const action of outside) {
+    const usage = scanActionUsage(action);
+    if (usage.uncertain) uncertainReferences = true;
+    for (const referencedName of usage.referencedActions) {
+      const target = insideByName.get(referencedName.toLowerCase());
+      if (target) recordOutputOwner(target, action.name);
+    }
+    if (isRecord(action.value.runAfter)) {
+      for (const prerequisiteName of Object.keys(action.value.runAfter)) {
+        const sibling = byPointer.get(siblingPointer(action, prerequisiteName));
+        if (sibling && isInside(sibling.pointer)) recordOutputOwner(sibling, action.name);
+      }
+    }
+    for (const name of usage.initializedVariables) recordOutsideVariable(name, action.name, true);
+    for (const name of [...usage.writtenVariables, ...usage.readVariables])
+      recordOutsideVariable(name, action.name);
+  }
+
+  for (const [triggerName, triggerValue] of triggers) {
+    const usage = scanTriggerUsage(triggerValue);
+    if (usage.uncertain) uncertainReferences = true;
+    for (const referencedName of usage.referencedActions) {
+      const target = insideByName.get(referencedName.toLowerCase());
+      if (target) recordOutputOwner(target, triggerName);
+    }
+    for (const name of usage.readVariables) recordOutsideVariable(name, triggerName);
+  }
+
+  const referencedOutputs: ScopeLockOutputContract[] = [];
+  for (const action of inside) {
+    const owners = outputReferencingOwners.get(action.pointer);
+    if (owners?.size)
+      referencedOutputs.push({
+        name: action.name,
+        pointer: action.pointer,
+        referencedBy: [...owners],
+      });
+  }
+
+  const sharedVariables: ScopeLockVariableContract[] = [];
+  for (const [key, insideEntry] of insideVariables) {
+    const outsideEntry = outsideVariables.get(key);
+    if (!outsideEntry?.owners.size) continue;
+    sharedVariables.push({
+      name: insideEntry.initializedInside
+        ? insideEntry.name
+        : (outsideEntry.declaredName ?? insideEntry.name),
+      initializedInside: insideEntry.initializedInside,
+      referencedOutside: [...outsideEntry.owners],
+    });
+  }
+
+  return {
+    targets,
+    referencedOutputs,
+    sharedVariables,
+    uncertainReferences,
+  };
+}
+
+export type ActionBoundaryKind = 'external' | 'termination' | 'internal';
+export type ReachabilityItem = {
+  pointer: string;
+  name: string;
+  type: string;
+  boundary: ActionBoundaryKind;
+  operationLabel: string | null;
+};
+export type ReachabilityReport = {
+  originPointers: string[];
+  data: ReachabilityItem[];
+  controlOnly: ReachabilityItem[];
+  unreachable: ReachabilityItem[];
+  hasDynamicReferences: boolean;
+  terminateChanged: boolean;
+};
+
+export function classifyActionBoundary(action: ActionRecord): ActionBoundaryKind {
+  const type = action.type.trim();
+  if (/^(?:Terminate|Response)$/i.test(type)) return 'termination';
+  if (
+    /^(?:(?:Open)?ApiConnection(?:Webhook|Notification)?|Http(?:Webhook)?|Workflow|ApiManagement|Function)$/i.test(
+      type,
+    )
+  )
+    return 'external';
+  return 'internal';
+}
+
+export function formatOperationLabel(action: ActionRecord): string | null {
+  const inputs = isRecord(action.value.inputs) ? action.value.inputs : null;
+  const host = isRecord(inputs?.host) ? inputs.host : null;
+  const apiConnector =
+    typeof host?.apiId === 'string' && host.apiId.trim()
+      ? (host.apiId.split('/').filter(Boolean).at(-1) ?? '')
+      : '';
+  const connector =
+    apiConnector || (typeof host?.connectionName === 'string' ? host.connectionName.trim() : '');
+  const operation = typeof host?.operationId === 'string' ? host.operationId.trim() : '';
+  if (connector && operation) return `${connector} · ${operation}`;
+  if (connector || operation) return connector || operation;
+  if (
+    /^Http(?:Webhook)?$/i.test(action.type.trim()) &&
+    typeof inputs?.method === 'string' &&
+    inputs.method.trim() &&
+    !inputs.method.trim().startsWith('@')
+  )
+    return `${action.type} · ${inputs.method.trim()}`;
+  return action.type || null;
+}
+
+export function analyzeReachability(
+  analysis: Analysis,
+  originPointers: Iterable<string>,
+  options?: {
+    expandContainers?: boolean;
+    seedVariables?: Iterable<string>;
+    terminateChanged?: boolean;
+  },
+): ReachabilityReport {
+  const expandContainers = options?.expandContainers ?? true;
+  const terminateChanged = options?.terminateChanged ?? false;
+  const requested = new Set(originPointers);
+
+  const triggers = Object.entries(analysis.definition.triggers)
+    .filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]))
+    .map(([name, value]) => ({ name, pointer: jsonPointer(['triggers', name]), value }));
+  const originTriggers = triggers.filter((trigger) => requested.has(trigger.pointer));
+
+  const directOriginActions = analysis.actions.filter((action) => requested.has(action.pointer));
+  const originActions = expandContainers
+    ? analysis.actions.filter((action) =>
+        directOriginActions.some(
+          (origin) =>
+            action.pointer === origin.pointer || action.pointer.startsWith(`${origin.pointer}/`),
+        ),
+      )
+    : directOriginActions;
+  const resolvedOriginPointers = [
+    ...originTriggers.map((trigger) => trigger.pointer),
+    ...originActions.map((action) => action.pointer),
+  ];
+  const originSet = new Set(resolvedOriginPointers);
+
+  const byPointer = new Map(analysis.actions.map((action) => [action.pointer, action]));
+  const children = childrenByParent(analysis.actions);
+  const topLevelActions = analysis.actions.filter((action) => action.parent === null);
+  const scopes = new Map<string, Map<string, ActionRecord>>();
+  for (const action of analysis.actions) {
+    const scope = scopePointer(action);
+    let members = scopes.get(scope);
+    if (!members) {
+      members = new Map();
+      scopes.set(scope, members);
+    }
+    members.set(action.name, action);
+  }
+  const dependentsByPointer = new Map<string, string[]>();
+  for (const action of analysis.actions) {
+    if (!isRecord(action.value.runAfter)) continue;
+    const members = scopes.get(scopePointer(action));
+    for (const prerequisiteName of Object.keys(action.value.runAfter)) {
+      const prerequisite = members?.get(prerequisiteName);
+      if (!prerequisite || prerequisite.pointer === action.pointer) continue;
+      const dependents = dependentsByPointer.get(prerequisite.pointer);
+      if (dependents) dependents.push(action.pointer);
+      else dependentsByPointer.set(prerequisite.pointer, [action.pointer]);
+    }
+  }
+
+  const isEntryAction = (action: ActionRecord) =>
+    action.value.runAfter === undefined ||
+    (isRecord(action.value.runAfter) && Object.keys(action.value.runAfter).length === 0);
+
+  const propagateExecution = (
+    initialEntries: readonly string[],
+    bubbleOrigins: readonly ActionRecord[],
+    enterOriginContainers: boolean,
+  ): Set<string> => {
+    const reachable = new Set<string>();
+    const enterContainer = (containerPointer: string) => {
+      for (const child of children.get(containerPointer) ?? []) {
+        if (isEntryAction(child)) enterDown(child.pointer);
+      }
+    };
+    const enterDown = (pointer: string) => {
+      if (reachable.has(pointer)) return;
+      reachable.add(pointer);
+      const action = byPointer.get(pointer);
+      if (action && isContainerActionType(action.type)) enterContainer(pointer);
+      for (const successor of dependentsByPointer.get(pointer) ?? []) enterDown(successor);
+    };
+    for (const pointer of initialEntries) enterDown(pointer);
+    for (const origin of bubbleOrigins) {
+      if (enterOriginContainers && isContainerActionType(origin.type))
+        enterContainer(origin.pointer);
+      for (
+        let current: ActionRecord | undefined = origin;
+        current;
+        current = current.parent ? byPointer.get(current.parent) : undefined
+      ) {
+        for (const successor of dependentsByPointer.get(current.pointer) ?? [])
+          enterDown(successor);
+      }
+    }
+    return reachable;
+  };
+
+  const triggerEntries =
+    originTriggers.length > 0
+      ? topLevelActions.filter(isEntryAction).map((action) => action.pointer)
+      : [];
+  const executionReachable = propagateExecution(triggerEntries, originActions, !expandContainers);
+
+  const executionFromCache = new Map<string, Set<string>>();
+  const executionFrom = (action: ActionRecord): Set<string> => {
+    const cached = executionFromCache.get(action.pointer);
+    if (cached) return cached;
+    const computed = propagateExecution([], [action], true);
+    executionFromCache.set(action.pointer, computed);
+    return computed;
+  };
+
+  const chainCache = new Map<string, ActionRecord[]>();
+  const selfChain = (action: ActionRecord): ActionRecord[] => {
+    const cached = chainCache.get(action.pointer);
+    if (cached) return cached;
+    const parent = action.parent ? byPointer.get(action.parent) : undefined;
+    const chain = parent ? [...selfChain(parent), action] : [action];
+    chainCache.set(action.pointer, chain);
+    return chain;
+  };
+
+  const enclosingForeach = new Map<string, ActionRecord | null>();
+  for (const action of analysis.actions) {
+    const chain = selfChain(action);
+    let nearest: ActionRecord | null = null;
+    for (let index = chain.length - 2; index >= 0; index--) {
+      if (chain[index]?.type === 'Foreach') {
+        nearest = chain[index] as ActionRecord;
+        break;
+      }
+    }
+    enclosingForeach.set(action.pointer, nearest);
+  }
+
+  const canObserveWrite = (writer: ActionRecord | null, reader: ActionRecord): boolean => {
+    if (writer === null) return true;
+    if (executionFrom(writer).has(reader.pointer)) return true;
+    const writerChain = selfChain(writer);
+    const readerChain = selfChain(reader);
+    let lcaIndex = -1;
+    const minLength = Math.min(writerChain.length, readerChain.length);
+    while (
+      lcaIndex + 1 < minLength &&
+      writerChain[lcaIndex + 1]?.pointer === readerChain[lcaIndex + 1]?.pointer
+    )
+      lcaIndex++;
+    for (let index = 0; index <= lcaIndex; index++) {
+      const ancestor = writerChain[index] as ActionRecord;
+      if (ancestor.type === 'Until' && ancestor.pointer !== writer.pointer) return true;
+      if (
+        ancestor.type === 'Foreach' &&
+        ancestor.pointer !== writer.pointer &&
+        ancestor.pointer !== reader.pointer
+      )
+        return true;
+    }
+    if (executionFrom(reader).has(writer.pointer)) return false;
+    const lca = lcaIndex >= 0 ? writerChain[lcaIndex] : null;
+    if (lca && (lca.type === 'If' || lca.type === 'Switch')) {
+      const writerBranchChild = writerChain[lcaIndex + 1];
+      const readerBranchChild = readerChain[lcaIndex + 1];
+      if (
+        writerBranchChild &&
+        readerBranchChild &&
+        scopePointer(writerBranchChild) !== scopePointer(readerBranchChild)
+      )
+        return false;
+    }
+    return true;
+  };
+
+  type PreScannedAction = {
+    referencedActions: Set<string>;
+    resultTargets: Set<string>;
+    readVariables: Set<string>;
+    writtenVariables: Set<string>;
+    usesTrigger: boolean;
+    usesLoopItem: boolean;
+    uncertain: boolean;
+  };
+  const preScanned = new Map<string, PreScannedAction>();
+  let hasDynamicReferences = false;
+  for (const action of analysis.actions) {
+    const usage = scanActionUsage(action);
+    if (usage.uncertain) hasDynamicReferences = true;
+    preScanned.set(action.pointer, {
+      referencedActions: new Set(usage.referencedActions.map((name) => name.toLowerCase())),
+      resultTargets: new Set(usage.resultTargets.map((name) => name.toLowerCase())),
+      readVariables: new Set(usage.readVariables.map((name) => name.toLowerCase())),
+      writtenVariables: new Set(usage.writtenVariables.map((name) => name.toLowerCase())),
+      usesTrigger: usage.usesTrigger,
+      usesLoopItem: usage.usesLoopItem,
+      uncertain: usage.uncertain,
+    });
+  }
+  for (const trigger of triggers) {
+    if (scanTriggerUsage(trigger.value).uncertain) hasDynamicReferences = true;
+  }
+
+  const taintedActionNames = new Set<string>();
+  const taintedResultContainers = new Set<string>();
+  const taintedForeachPointers = new Set<string>();
+  const taintedVariableWriters = new Map<string, Set<ActionRecord | null>>();
+  const addVariableWriter = (variable: string, writer: ActionRecord | null) => {
+    let writers = taintedVariableWriters.get(variable);
+    if (!writers) {
+      writers = new Set();
+      taintedVariableWriters.set(variable, writers);
+    }
+    writers.add(writer);
+  };
+  const taintFromAction = (action: ActionRecord) => {
+    const lowerName = action.name.toLowerCase();
+    taintedActionNames.add(lowerName);
+    for (const step of selfChain(action)) taintedResultContainers.add(step.name.toLowerCase());
+    if (action.type === 'Foreach') taintedForeachPointers.add(action.pointer);
+    const info = preScanned.get(action.pointer);
+    if (info) {
+      for (const variable of info.writtenVariables) addVariableWriter(variable, action);
+    }
+  };
+
+  for (const origin of originActions) taintFromAction(origin);
+  for (const variable of options?.seedVariables ?? [])
+    addVariableWriter(variable.toLowerCase(), null);
+  const taintedTrigger = originTriggers.length > 0;
+
+  const dataReachable = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const action of analysis.actions) {
+      if (originSet.has(action.pointer) || dataReachable.has(action.pointer)) continue;
+      const info = preScanned.get(action.pointer) as PreScannedAction;
+      const loop = enclosingForeach.get(action.pointer);
+      const reached =
+        (taintedTrigger && info.usesTrigger) ||
+        [...info.referencedActions].some((name) => taintedActionNames.has(name)) ||
+        [...info.resultTargets].some((name) => taintedResultContainers.has(name)) ||
+        (info.usesLoopItem &&
+          loop !== null &&
+          loop !== undefined &&
+          taintedForeachPointers.has(loop.pointer)) ||
+        [...info.readVariables].some((variable) => {
+          const writers = taintedVariableWriters.get(variable);
+          return (
+            writers !== undefined && [...writers].some((writer) => canObserveWrite(writer, action))
+          );
+        });
+      if (reached) {
+        dataReachable.add(action.pointer);
+        taintFromAction(action);
+        changed = true;
+      }
+    }
+  }
+
+  const toItem = (action: ActionRecord): ReachabilityItem => ({
+    pointer: action.pointer,
+    name: action.name,
+    type: action.type,
+    boundary: classifyActionBoundary(action),
+    operationLabel: formatOperationLabel(action),
+  });
+
+  const data: ReachabilityItem[] = [];
+  const controlOnly: ReachabilityItem[] = [];
+  const unreachable: ReachabilityItem[] = [];
+  for (const action of analysis.actions) {
+    if (originSet.has(action.pointer)) continue;
+    if (dataReachable.has(action.pointer)) data.push(toItem(action));
+    else if (executionReachable.has(action.pointer)) controlOnly.push(toItem(action));
+    else unreachable.push(toItem(action));
+  }
+
+  return {
+    originPointers: resolvedOriginPointers,
+    data,
+    controlOnly,
+    unreachable,
+    hasDynamicReferences,
+    terminateChanged,
+  };
 }

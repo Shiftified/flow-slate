@@ -9,6 +9,7 @@ import type {
 } from '../../../core/patch-review.js';
 import { Icon } from '../../Icons.js';
 import { AnswerDetails } from './AnswerDetails.js';
+import { ReachabilityView } from './ReachabilityView.js';
 
 export function PatchReview({
   changes,
@@ -61,6 +62,13 @@ export function PatchReview({
         <section className="patch-review-scroll" aria-label={t('editor.reviewChanges')}>
           <AnswerDetails summary={summary} messageMarkdown={messageMarkdown} />
           {context && context.notes.length > 0 && <ReviewNotes notes={context.notes} />}
+          {context?.reachability && (
+            <ReachabilityView
+              key="reachability"
+              report={context.reachability}
+              className="patch-review-reachability"
+            />
+          )}
           <ChangeList changes={changes} context={context} compact={compact} />
         </section>
       )}

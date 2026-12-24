@@ -1,7 +1,15 @@
 import type { editor } from 'monaco-editor/editor/editor.api.js';
 import type { FlowDocument, UploadRejection, UploadResult } from '../../../contracts/editor.js';
 import type { TransportError } from '../../../contracts/protocol.js';
-import { type Advisory, analyzeDefinition, type SourceSpan } from '../../../core/analysis.js';
+import {
+  type Advisory,
+  analyzeDefinition,
+  describeScopeLock,
+  normalizeScopeLock,
+  type ScopeLockContract,
+  type SourceSpan,
+  toggleScopeLockPointers,
+} from '../../../core/analysis.js';
 import { readDefinition, structurallyEqual } from '../../../core/definition.js';
 import {
   AmbiguousAnswer,
@@ -103,6 +111,8 @@ export class EditorController {
   writing = false;
   baseAnchored = true;
   private activeRebase = false;
+  private lockedScope = new Set<string>();
+  private pendingChoice: AnswerChoice | undefined;
   uploadState: UploadResult['outcome'] | 'idle' | 'drift' | 'expired' | 'failed' = 'idle';
   uploadError: TransportError | null = null;
   rejection: UploadRejection | null = null;
@@ -180,6 +190,53 @@ export class EditorController {
   }
   get valid() {
     return this.analysis.ok;
+  }
+  get scopeLock(): ScopeLockContract | null {
+    if (this.document.capability === 'draft' || !this.lockedScope.size || !this.analysis.ok)
+      return null;
+    return describeScopeLock(this.analysis, this.lockedScope);
+  }
+  isScopeLocked(pointer: string): boolean {
+    return this.scopeLock?.targets.some((target) => target.pointer === pointer) ?? false;
+  }
+  isWithinLockedScope(pointer: string): boolean {
+    return (
+      this.scopeLock?.targets.some(
+        (target) => pointer === target.pointer || pointer.startsWith(`${target.pointer}/`),
+      ) ?? false
+    );
+  }
+  toggleScopeLock(pointer: string) {
+    if (this.busy || this.document.capability === 'draft' || !this.analysis.ok) return;
+    this.lockedScope = toggleScopeLockPointers(this.analysis, this.lockedScope, pointer);
+    this.sentPrompt = null;
+    this.lastAttachment = null;
+    if (this.error === 'PATCH_OUTSIDE_SCOPE') {
+      this.pendingChoice = undefined;
+      this.clearHandoff();
+    }
+    this.changed();
+  }
+  clearScopeLock() {
+    if (this.busy || !this.lockedScope.size) return;
+    this.lockedScope.clear();
+    this.sentPrompt = null;
+    this.lastAttachment = null;
+    if (this.error === 'PATCH_OUTSIDE_SCOPE') {
+      this.pendingChoice = undefined;
+      this.clearHandoff();
+    }
+    this.changed();
+  }
+  unlockScopeAndReview() {
+    if (this.busy || this.error !== 'PATCH_OUTSIDE_SCOPE' || this.handoff.kind !== 'repair')
+      return Promise.resolve();
+    const choice = this.pendingChoice;
+    const previousResponse = this.handoff.previousResponse;
+    this.lockedScope.clear();
+    this.pendingChoice = undefined;
+    if (!choice) this.answer = previousResponse;
+    return this.preparePatch(false, choice);
   }
   get canUndo(): boolean {
     if (this.document.capability === 'draft') return false;
@@ -294,6 +351,7 @@ export class EditorController {
   }
   private clearHandoff(kind: 'compose' | 'edited' = 'compose') {
     this.handoff = { kind };
+    this.pendingChoice = undefined;
     this.error = '';
     this.errorPath = null;
   }
@@ -360,13 +418,19 @@ export class EditorController {
           this.uploadError = null;
           this.rejection = null;
           this.awaitingUploadRepair = false;
-          if (fresh.capability === 'draft') return;
+          if (fresh.capability === 'draft') {
+            this.lockedScope.clear();
+            this.pendingChoice = undefined;
+            return;
+          }
         } catch (error) {
           if (!this.alive) return;
           if (error instanceof ApiFailure && error.code === 'UPLOAD_PENDING') throw error;
           if (this.needsReload && this.uploadState !== 'expired') throw error;
         }
       }
+      this.lockedScope.clear();
+      this.pendingChoice = undefined;
       if (this.modified.getValue() !== text) {
         this.modified.pushStackElement();
         this.modified.pushEditOperations(
@@ -549,6 +613,7 @@ export class EditorController {
       this.check(snapshot);
       if (this.request !== request || this.handoff !== state)
         throw new EditorError('STALE_OPERATION');
+      if (normal || recovery) this.activeRebase = false;
       const { text, attachment } = buildPrompt({
         flowName: this.document.name,
         language,
@@ -563,8 +628,8 @@ export class EditorController {
         })),
         ...(followUp ? { followUp } : {}),
         ...(delivery ? { delivery } : {}),
+        ...(this.activeRebase || recovery === 'designer' ? {} : { scopeLock: this.scopeLock }),
       });
-      if (normal || recovery) this.activeRebase = false;
       if (recovery && request && request !== promptRequest) this.suspendedRequest ??= request;
       this.request = promptRequest;
       if (recovery || openChat) this.awaitingUploadRepair = false;
@@ -689,6 +754,9 @@ export class EditorController {
       this.clearHandoff();
       const alternatives = choice && choices ? { choices } : {};
       const response = choice?.text ?? answer;
+      const lockedPointers = this.activeRebase
+        ? undefined
+        : this.scopeLock?.targets.map((target) => target.pointer);
       try {
         const envelope = parseAnswer(response);
         const parsed = this.analysis;
@@ -697,7 +765,12 @@ export class EditorController {
         this.check(snapshot);
         if (this.answer !== answer || this.request !== request)
           throw new EditorError('STALE_OPERATION');
-        const candidate = applyAnswer(parsed.definition, envelope, hash);
+        const candidate = applyAnswer(
+          parsed.definition,
+          envelope,
+          hash,
+          lockedPointers?.length ? { lockedPointers } : undefined,
+        );
         const next = candidate.text;
         const { changes: rawChanges, context } = reviewPatch(parsed, candidate);
         const foldedPaths = new Set(
@@ -749,7 +822,16 @@ export class EditorController {
         if (error instanceof PatchError) {
           if (error.code === 'PATCH_BASE_MISMATCH')
             this.handoff = { kind: 'stale', previousResponse: response, ...alternatives };
-          else {
+          else if (error.code === 'PATCH_OUTSIDE_SCOPE') {
+            this.pendingChoice = choice;
+            const diagnostic = `PATCH_OUTSIDE_SCOPE: ${JSON.stringify(error.path)} is outside the locked target scope (${(lockedPointers ?? []).join(', ')}). Keep all operations inside the locked target scope and preserve every outer action and sequence number.`;
+            this.handoff = {
+              kind: 'repair',
+              error: diagnostic,
+              previousResponse: response,
+              ...alternatives,
+            };
+          } else {
             const diagnostic =
               error.code === 'PATCH_TOO_LARGE'
                 ? 'Use at most ' +
@@ -810,6 +892,7 @@ export class EditorController {
       }
       const analysis = this.analysis;
       if (analysis.ok) {
+        this.lockedScope = new Set(normalizeScopeLock(analysis, this.lockedScope));
         this.appliedLocations = review.changes.map(({ path, kind, after }) => {
           const { keys, values } = analysis.source;
           let target = path;

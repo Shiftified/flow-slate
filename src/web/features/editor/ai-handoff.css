@@ -64,6 +64,21 @@
   background: var(--surface);
   white-space: normal;
 }
+.workflow-step > .fui-Button {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding-block: 6px;
+  white-space: normal;
+}
+.handoff-scope-lock .fui-Button {
+  min-height: 32px;
+  height: auto;
+  max-width: 100%;
+  padding: 4px 8px;
+  color: var(--accent-strong);
+  white-space: normal;
+}
 .workflow-step,
 .workflow-popover.fui-PopoverSurface {
   display: grid;
@@ -192,6 +207,62 @@
   white-space: normal;
   height: auto;
   padding-block: 8px;
+}
+.handoff-scope-lock {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-surface);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.handoff-scope-lock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.handoff-scope-lock-head > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+.handoff-scope-lock-head > :where(span) svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 2px;
+}
+.handoff-scope-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.handoff-scope-targets code {
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .handoff-scope-lock {
+    border-color: Highlight;
+  }
 }
 .workflow-step p {
   margin: 0;

@@ -6,6 +6,7 @@ export const PATCH_ISSUES = [
   'PATCH_TOO_LARGE',
   'PATCH_BASE_MISMATCH',
   'PATCH_PATH_INVALID',
+  'PATCH_OUTSIDE_SCOPE',
   'PATCH_RESULT_INVALID',
 ] as const;
 export class PatchError extends Error {
@@ -156,8 +157,28 @@ function arrayIndex(token: string, length: number, append: boolean, path: string
     throw new PatchError('PATCH_PATH_INVALID', path);
   return index;
 }
-export function applyAnswer(definition: FlowDefinition, envelope: PatchEnvelope, hash: string) {
+export function applyAnswer(
+  definition: FlowDefinition,
+  envelope: PatchEnvelope,
+  hash: string,
+  options?: { lockedPointers?: readonly string[] },
+) {
   if (envelope.baseSha256 !== hash) throw new PatchError('PATCH_BASE_MISMATCH');
+  if (options?.lockedPointers?.length) {
+    const lockedRootTokens = options.lockedPointers.map((root) => pointer(root));
+    for (const operation of envelope.patch) {
+      const opTokens = pointer(operation.path);
+      const allowed = lockedRootTokens.some(
+        (rootTokens) =>
+          (opTokens.length > rootTokens.length &&
+            rootTokens.every((token, index) => opTokens[index] === token)) ||
+          (opTokens.length === rootTokens.length &&
+            rootTokens.every((token, index) => opTokens[index] === token) &&
+            operation.op !== 'remove'),
+      );
+      if (!allowed) throw new PatchError('PATCH_OUTSIDE_SCOPE', operation.path);
+    }
+  }
   // All operations affect only this detached copy. Failure never returns partial work.
   let result: unknown = structuredClone(definition);
   for (const operation of envelope.patch) {

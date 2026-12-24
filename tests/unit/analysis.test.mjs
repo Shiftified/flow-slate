@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyzeDefinition, pairActions } from '../../.cache/node/core/analysis.js';
+import {
+  analyzeDefinition,
+  analyzeReachability,
+  classifyActionBoundary,
+  describeScopeLock,
+  formatOperationLabel,
+  normalizeScopeLock,
+  pairActions,
+  toggleScopeLockPointers,
+} from '../../.cache/node/core/analysis.js';
+import { scanExpressionString } from '../../.cache/node/core/expression-references.js';
 
 const text = (actions) =>
   JSON.stringify({ $schema: 'test', contentVersion: '1', triggers: {}, actions }, null, 2);
@@ -547,4 +557,573 @@ test('references in dynamic object keys follow the same rename rules as values',
   );
   const dynamic = { "@{body(variables('name'))}": 1 };
   assert.equal(equivalent(dynamic, { ...dynamic }), true, 'an untouched dynamic key is unchanged');
+});
+
+test('scanExpressionString extracts variable, result, and trigger references alongside existing fields', () => {
+  const staticScan = scanExpressionString(
+    "@{equals(variables('Count'), 1)} @{result('010_Try')} @{outputs('020_Get')} @{triggerBody()?['id']} @{item()}",
+  );
+  assert.deepEqual(
+    staticScan.references.map((r) => r.name),
+    ['010_Try', '020_Get'],
+  );
+  assert.deepEqual(staticScan.resultReferences, ['010_Try']);
+  assert.deepEqual(staticScan.variableReferences, ['Count']);
+  assert.equal(staticScan.hasTriggerReference, true);
+  assert.equal(staticScan.hasItemCall, true);
+  assert.equal(staticScan.uncertainActionReferences, false);
+  assert.equal(staticScan.uncertainVariableReferences, false);
+
+  for (const triggerExpr of ['@trigger()', '@triggerOutputs()', "@{triggerBody()?['x']}"]) {
+    assert.equal(scanExpressionString(triggerExpr).hasTriggerReference, true, triggerExpr);
+  }
+  assert.equal(scanExpressionString('@obj.trigger()').hasTriggerReference, false);
+  assert.equal(scanExpressionString('@mytriggerBody()').hasTriggerReference, false);
+
+  const escapedVar = scanExpressionString("@variables('It''s_Var')");
+  assert.deepEqual(escapedVar.variableReferences, ["It's_Var"]);
+  assert.equal(escapedVar.uncertainVariableReferences, false);
+
+  const dynamicVar = scanExpressionString("@variables(parameters('varName'))");
+  assert.deepEqual(dynamicVar.variableReferences, []);
+  assert.equal(dynamicVar.uncertainVariableReferences, true);
+  assert.equal(dynamicVar.uncertainActionReferences, false);
+
+  const unclosed = scanExpressionString("@{variables('unfinished");
+  assert.equal(unclosed.uncertainVariableReferences, true);
+  assert.equal(unclosed.uncertainActionReferences, true);
+});
+
+test('normalizeScopeLock and toggleScopeLockPointers maintain a valid action antichain', () => {
+  const analyzed = analyzeDefinition(
+    text({
+      '010_Scope': {
+        type: 'Scope',
+        actions: {
+          '011_Inner': compose('a'),
+          '012_Nested': {
+            type: 'If',
+            expression: '@true',
+            actions: { '013_Leaf': compose('b') },
+            else: { actions: { '014_ElseLeaf': compose('c') } },
+          },
+        },
+      },
+      '010_Scope_Other': compose('sibling-prefix'),
+      '020_Final': compose('end'),
+    }),
+  );
+
+  assert.deepEqual(
+    normalizeScopeLock(analyzed, [
+      '/actions/Missing',
+      '/actions/020_Final',
+      '/actions/010_Scope/actions/012_Nested/actions/013_Leaf',
+      '/actions/010_Scope',
+      '/actions/010_Scope_Other',
+    ]),
+    ['/actions/010_Scope', '/actions/010_Scope_Other', '/actions/020_Final'],
+  );
+
+  let locked = new Set();
+  assert.deepEqual([...toggleScopeLockPointers(analyzed, locked, '/actions/DoesNotExist')], []);
+
+  locked = toggleScopeLockPointers(
+    analyzed,
+    locked,
+    '/actions/010_Scope/actions/012_Nested/actions/013_Leaf',
+  );
+  locked = toggleScopeLockPointers(
+    analyzed,
+    locked,
+    '/actions/010_Scope/actions/012_Nested/else/actions/014_ElseLeaf',
+  );
+  locked = toggleScopeLockPointers(analyzed, locked, '/actions/010_Scope_Other');
+  assert.deepEqual(
+    [...locked],
+    [
+      '/actions/010_Scope/actions/012_Nested/actions/013_Leaf',
+      '/actions/010_Scope/actions/012_Nested/else/actions/014_ElseLeaf',
+      '/actions/010_Scope_Other',
+    ],
+  );
+
+  locked = toggleScopeLockPointers(analyzed, locked, '/actions/010_Scope');
+  assert.deepEqual([...locked], ['/actions/010_Scope', '/actions/010_Scope_Other']);
+
+  locked = toggleScopeLockPointers(analyzed, locked, '/actions/010_Scope/actions/011_Inner');
+  assert.deepEqual(
+    [...locked],
+    ['/actions/010_Scope/actions/011_Inner', '/actions/010_Scope_Other'],
+  );
+
+  locked = toggleScopeLockPointers(analyzed, locked, '/actions/010_Scope/actions/011_Inner');
+  assert.deepEqual([...locked], ['/actions/010_Scope_Other']);
+});
+
+test('describeScopeLock extracts cross-boundary outputs, runAfter, shared variables, and dynamic uncertainty', () => {
+  const makeFlow = (extraOutside = {}, extraInside = {}) =>
+    analyzeDefinition(
+      JSON.stringify({
+        $schema: 'test',
+        contentVersion: '1',
+        triggers: {
+          Manual: {
+            type: 'Request',
+            conditions: ["@equals(variables('SharedFromTrigger'), 'go')"],
+          },
+        },
+        actions: {
+          '001_Init': {
+            type: 'InitializeVariable',
+            inputs: {
+              variables: [
+                { name: 'SharedTotal', type: 'integer', value: 0 },
+                { name: 'SharedFromTrigger', type: 'string', value: 'go' },
+                { name: 'OuterOnly', type: 'string', value: 'x' },
+              ],
+            },
+          },
+          '010_Scope': {
+            type: 'Scope',
+            ...after('001_Init'),
+            actions: {
+              '011_InitInner': {
+                type: 'InitializeVariable',
+                inputs: {
+                  variables: [
+                    { name: 'InnerDeclaredShared', type: 'string', value: 'init' },
+                    { name: 'InnerPrivate', type: 'string', value: 'secret' },
+                  ],
+                },
+              },
+              '012_Work': compose("@concat(variables('sharedtotal'), variables('InnerPrivate'))"),
+              '013_SetTriggerVar': {
+                type: 'SetVariable',
+                inputs: { name: 'sharedfromtrigger', value: 'done' },
+              },
+              ...extraInside,
+            },
+          },
+          '020_Switch': {
+            type: 'Switch',
+            expression: "@outputs('012_work')",
+            ...after('010_Scope'),
+            cases: {},
+            default: { actions: {} },
+          },
+          '030_Use': compose(
+            "@{result('010_Scope')} @{body('012_Work')} @{variables('INNERDECLAREDSHARED')}",
+            after('020_Switch'),
+          ),
+          '040_MutateShared': {
+            type: 'IncrementVariable',
+            inputs: { name: 'SHAREDTOTAL', value: 1 },
+            ...after('030_Use'),
+          },
+          ...extraOutside,
+        },
+      }),
+    );
+
+  const base = makeFlow();
+  assert.equal(describeScopeLock(base, []), null);
+  assert.equal(describeScopeLock(base, ['/actions/Unknown']), null);
+
+  const innerDynamicFlow = makeFlow(
+    {},
+    { '014_DynamicInside': compose("@variables(parameters('onlyInside'))") },
+  );
+  const contract = describeScopeLock(innerDynamicFlow, [
+    '/actions/010_Scope',
+    '/actions/010_Scope/actions/012_Work',
+  ]);
+  assert.deepEqual(contract, {
+    targets: [
+      {
+        pointer: '/actions/010_Scope',
+        name: '010_Scope',
+        type: 'Scope',
+        isContainer: true,
+      },
+    ],
+    referencedOutputs: [
+      {
+        name: '010_Scope',
+        pointer: '/actions/010_Scope',
+        referencedBy: ['020_Switch', '030_Use'],
+      },
+      {
+        name: '012_Work',
+        pointer: '/actions/010_Scope/actions/012_Work',
+        referencedBy: ['020_Switch', '030_Use'],
+      },
+    ],
+    sharedVariables: [
+      {
+        name: 'InnerDeclaredShared',
+        initializedInside: true,
+        referencedOutside: ['030_Use'],
+      },
+      {
+        name: 'SharedTotal',
+        initializedInside: false,
+        referencedOutside: ['001_Init', '040_MutateShared'],
+      },
+      {
+        name: 'SharedFromTrigger',
+        initializedInside: false,
+        referencedOutside: ['001_Init', 'Manual'],
+      },
+    ],
+    uncertainReferences: false,
+  });
+
+  const switchTarget = describeScopeLock(innerDynamicFlow, [
+    '/actions/020_Switch',
+    '/actions/030_Use',
+  ]);
+  assert.deepEqual(
+    switchTarget.targets.map((t) => [t.name, t.isContainer]),
+    [
+      ['020_Switch', true],
+      ['030_Use', false],
+    ],
+  );
+
+  for (const dynamicOutside of [
+    { '050_DynAction': compose("@outputs(parameters('step'))") },
+    { '050_DynVar': compose("@variables(parameters('var'))") },
+    { '050_DynSet': { type: 'SetVariable', inputs: { name: "@parameters('var')", value: 1 } } },
+  ]) {
+    assert.equal(
+      describeScopeLock(makeFlow(dynamicOutside), ['/actions/010_Scope']).uncertainReferences,
+      true,
+      JSON.stringify(dynamicOutside),
+    );
+  }
+});
+
+test('classifyActionBoundary and formatOperationLabel strictly reflect WDL types and raw host metadata', () => {
+  const analyzed = analyzeDefinition(
+    text({
+      SharePointGet: {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_sharepointonline',
+            connectionName: 'shared_sharepointonline_1',
+            operationId: 'GetItems',
+          },
+        },
+      },
+      ConnFallback: {
+        type: 'ApiConnectionWebhook',
+        inputs: { host: { connectionName: 'shared_teams', operationId: 'PostMessage' } },
+      },
+      OpOnly: {
+        type: 'OpenApiConnectionNotification',
+        inputs: { host: { operationId: 'Subscribe' } },
+      },
+      HttpPost: { type: 'Http', inputs: { method: 'POST', uri: 'https://example.test' } },
+      HttpDynamicMethod: {
+        type: 'HttpWebhook',
+        inputs: { method: "@parameters('method')", subscribe: {} },
+      },
+      ChildFlow: { type: 'Workflow', inputs: { host: { workflowReferenceName: 'child' } } },
+      Apim: { type: 'ApiManagement', inputs: {} },
+      AzureFunc: { type: 'Function', inputs: {} },
+      Reply: { type: 'Response', inputs: { statusCode: 200 } },
+      Stop: { type: 'Terminate', inputs: { runStatus: 'Failed' } },
+      Calc: compose('hello'),
+    }),
+  );
+
+  const summary = Object.fromEntries(
+    analyzed.actions.map((action) => [
+      action.name,
+      [classifyActionBoundary(action), formatOperationLabel(action)],
+    ]),
+  );
+  assert.deepEqual(summary, {
+    SharePointGet: ['external', 'shared_sharepointonline · GetItems'],
+    ConnFallback: ['external', 'shared_teams · PostMessage'],
+    OpOnly: ['external', 'Subscribe'],
+    HttpPost: ['external', 'Http · POST'],
+    HttpDynamicMethod: ['external', 'HttpWebhook'],
+    ChildFlow: ['external', 'Workflow'],
+    Apim: ['external', 'ApiManagement'],
+    AzureFunc: ['external', 'Function'],
+    Reply: ['termination', 'Response'],
+    Stop: ['termination', 'Terminate'],
+    Calc: ['internal', 'Compose'],
+  });
+});
+
+test('analyzeReachability separates data, controlOnly, and unreachable across branches, loops, and broken runAfter', () => {
+  const analyzed = analyzeDefinition(
+    JSON.stringify({
+      $schema: 'test',
+      contentVersion: '1',
+      triggers: { Manual: { type: 'Request', kind: 'Button' } },
+      actions: {
+        '001_Init': {
+          type: 'InitializeVariable',
+          inputs: { variables: [{ name: 'Count', type: 'integer', value: 0 }] },
+        },
+        '002_ParallelTriggerReader': compose("@triggerBody()?['user']"),
+        '010_If': {
+          type: 'If',
+          expression: '@equals(1, 1)',
+          ...after('001_Init'),
+          actions: {
+            '011_Edit': compose('edited'),
+            '012_UseEdit': compose("@outputs('011_Edit')", after('011_Edit')),
+            '013_SetCount': {
+              type: 'SetVariable',
+              inputs: { name: 'Count', value: 5 },
+              ...after('011_Edit'),
+            },
+            '014_ControlInsideIf': compose('plain', after('011_Edit')),
+            '015_ParallelInsideIf': compose('untouched'),
+            '016_BrokenInsideIf': compose('broken', after('MissingTarget')),
+          },
+          else: {
+            actions: {
+              '017_ElseReadCount': compose("@variables('Count')"),
+              '018_ElsePlain': compose('else'),
+            },
+          },
+        },
+        '020_Switch': {
+          type: 'Switch',
+          expression: '@1',
+          ...after('010_If'),
+          cases: {
+            A: { actions: { '021_CaseA': compose('caseA') } },
+          },
+          default: {
+            actions: {
+              '022_DefaultBroken': compose('broken', after('NoSuchStep')),
+            },
+          },
+        },
+        '030_ScopeWrap': {
+          type: 'Scope',
+          ...after('020_Switch'),
+          actions: {
+            '031_ReadCount': {
+              type: 'IncrementVariable',
+              inputs: { name: 'Count', value: 1 },
+            },
+          },
+        },
+        '040_CatchResult': compose("@result('030_ScopeWrap')", after('030_ScopeWrap')),
+        '050_Loop': {
+          type: 'Foreach',
+          foreach: "@outputs('012_UseEdit')",
+          ...after('030_ScopeWrap'),
+          actions: {
+            '051_LoopItem': compose("@item()?['id']"),
+            '052_SelectOwnItem': {
+              type: 'Select',
+              inputs: { from: '@createArray(1, 2)', select: { col: '@item()' } },
+              ...after('051_LoopItem'),
+            },
+            '053_SelectOuterItem': {
+              type: 'Select',
+              inputs: { from: "@item()?['rows']", select: { col: '@item()' } },
+              ...after('051_LoopItem'),
+            },
+          },
+        },
+        '060_Send': {
+          type: 'Http',
+          inputs: { method: 'POST', uri: 'https://example.test' },
+          ...after('050_Loop'),
+        },
+      },
+    }),
+  );
+
+  const fromEdit = analyzeReachability(analyzed, ['/actions/010_If/actions/011_Edit']);
+  assert.deepEqual(fromEdit.originPointers, ['/actions/010_If/actions/011_Edit']);
+  assert.equal(fromEdit.hasDynamicReferences, false);
+  assert.deepEqual(
+    fromEdit.data.map((item) => item.name),
+    ['012_UseEdit', '050_Loop', '051_LoopItem', '053_SelectOuterItem'],
+  );
+  assert.deepEqual(
+    fromEdit.controlOnly.map((item) => item.name),
+    [
+      '013_SetCount',
+      '014_ControlInsideIf',
+      '020_Switch',
+      '021_CaseA',
+      '030_ScopeWrap',
+      '031_ReadCount',
+      '040_CatchResult',
+      '052_SelectOwnItem',
+      '060_Send',
+    ],
+  );
+  assert.deepEqual(
+    fromEdit.unreachable.map((item) => item.name),
+    [
+      '001_Init',
+      '002_ParallelTriggerReader',
+      '010_If',
+      '015_ParallelInsideIf',
+      '016_BrokenInsideIf',
+      '017_ElseReadCount',
+      '018_ElsePlain',
+      '022_DefaultBroken',
+    ],
+  );
+  const sendItem = fromEdit.controlOnly.find((item) => item.name === '060_Send');
+  assert.deepEqual(sendItem, {
+    pointer: '/actions/060_Send',
+    name: '060_Send',
+    type: 'Http',
+    boundary: 'external',
+    operationLabel: 'Http · POST',
+  });
+
+  const fromSetCount = analyzeReachability(analyzed, ['/actions/010_If/actions/013_SetCount']);
+  assert.deepEqual(
+    fromSetCount.data.map((item) => item.name),
+    ['031_ReadCount', '040_CatchResult'],
+    'IncrementVariable reads Count inside 030_ScopeWrap, tainting result(030_ScopeWrap), while exclusive else branch 017_ElseReadCount stays unreachable',
+  );
+  assert.ok(fromSetCount.unreachable.some((item) => item.name === '017_ElseReadCount'));
+
+  const fromIfCondition = analyzeReachability(analyzed, ['/actions/010_If'], {
+    expandContainers: false,
+  });
+  assert.deepEqual(fromIfCondition.originPointers, ['/actions/010_If']);
+  assert.ok(fromIfCondition.controlOnly.some((item) => item.name === '011_Edit'));
+  assert.ok(fromIfCondition.controlOnly.some((item) => item.name === '017_ElseReadCount'));
+  assert.ok(fromIfCondition.unreachable.some((item) => item.name === '016_BrokenInsideIf'));
+
+  const fromTrigger = analyzeReachability(analyzed, ['/triggers/Manual']);
+  assert.deepEqual(fromTrigger.originPointers, ['/triggers/Manual']);
+  assert.deepEqual(
+    fromTrigger.data.map((item) => item.name),
+    ['002_ParallelTriggerReader'],
+  );
+  assert.ok(fromTrigger.controlOnly.some((item) => item.name === '001_Init'));
+  assert.ok(fromTrigger.unreachable.some((item) => item.name === '016_BrokenInsideIf'));
+  assert.ok(fromTrigger.unreachable.some((item) => item.name === '022_DefaultBroken'));
+});
+
+test('analyzeReachability models variable observation across common loops, parallel branches, and exclusive Switch cases', () => {
+  const loopAndBranches = analyzeDefinition(
+    text({
+      '001_Init': {
+        type: 'InitializeVariable',
+        inputs: {
+          variables: [
+            { name: 'LoopVar', type: 'string', value: '' },
+            { name: 'ParallelVar', type: 'string', value: '' },
+            { name: 'SwitchVar', type: 'string', value: '' },
+            { name: 'Done', type: 'boolean', value: false },
+          ],
+        },
+      },
+      '005_ReadBeforeWrite': compose("@variables('ParallelVar')", after('001_Init')),
+      '010_ParallelWrite': {
+        type: 'SetVariable',
+        inputs: { name: 'ParallelVar', value: 'p' },
+        ...after('005_ReadBeforeWrite'),
+      },
+      '011_ParallelRead': compose("@variables('ParallelVar')", after('005_ReadBeforeWrite')),
+      '020_Loop': {
+        type: 'Foreach',
+        foreach: '@createArray(1, 2)',
+        ...after('001_Init'),
+        actions: {
+          '021_EarlyReadInLoop': compose("@variables('LoopVar')"),
+          '022_BranchInLoop': {
+            type: 'If',
+            expression: '@true',
+            ...after('021_EarlyReadInLoop'),
+            actions: {
+              '023_WriteInTrue': {
+                type: 'SetVariable',
+                inputs: { name: 'LoopVar', value: 'next' },
+              },
+            },
+            else: {
+              actions: {
+                '024_ReadInElseNextIter': compose("@variables('LoopVar')"),
+              },
+            },
+          },
+        },
+      },
+      '030_Switch': {
+        type: 'Switch',
+        expression: '@1',
+        ...after('001_Init'),
+        cases: {
+          One: {
+            actions: {
+              '031_CaseOneWrite': {
+                type: 'SetVariable',
+                inputs: { name: 'SwitchVar', value: 'one' },
+              },
+            },
+          },
+          Two: {
+            actions: {
+              '032_CaseTwoRead': compose("@variables('SwitchVar')"),
+            },
+          },
+        },
+        default: { actions: {} },
+      },
+      '040_Until': {
+        type: 'Until',
+        expression: "@equals(variables('Done'), true)",
+        ...after('001_Init'),
+        actions: {
+          '041_MarkDone': {
+            type: 'SetVariable',
+            inputs: { name: 'Done', value: true },
+          },
+        },
+      },
+    }),
+  );
+
+  const parallelReport = analyzeReachability(loopAndBranches, ['/actions/010_ParallelWrite']);
+  assert.deepEqual(
+    parallelReport.data.map((item) => item.name),
+    ['011_ParallelRead'],
+    'parallel reader observes write while strictly upstream 005_ReadBeforeWrite does not',
+  );
+  assert.ok(parallelReport.unreachable.some((item) => item.name === '005_ReadBeforeWrite'));
+
+  const loopReport = analyzeReachability(loopAndBranches, [
+    '/actions/020_Loop/actions/022_BranchInLoop/actions/023_WriteInTrue',
+  ]);
+  assert.deepEqual(
+    loopReport.data.map((item) => item.name),
+    ['021_EarlyReadInLoop', '024_ReadInElseNextIter'],
+    'readers inside a common enclosing Foreach observe writes on later iterations',
+  );
+
+  const switchReport = analyzeReachability(loopAndBranches, [
+    '/actions/030_Switch/cases/One/actions/031_CaseOneWrite',
+  ]);
+  assert.deepEqual(switchReport.data, []);
+  assert.ok(switchReport.unreachable.some((item) => item.name === '032_CaseTwoRead'));
+
+  const untilReport = analyzeReachability(loopAndBranches, [
+    '/actions/040_Until/actions/041_MarkDone',
+  ]);
+  assert.deepEqual(
+    untilReport.data.map((item) => item.name),
+    ['040_Until'],
+  );
 });

@@ -51,7 +51,7 @@
 }
 
 .graph-node-section h3,
-.graph-node-raw summary {
+.graph-node-raw > summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -65,7 +65,7 @@
 
 .graph-node-section h3 svg,
 .graph-node-function,
-.graph-node-raw summary svg {
+.graph-node-raw > summary svg {
   flex: 0 0 16px;
   inline-size: 16px;
   block-size: 16px;
@@ -86,27 +86,27 @@
   list-style: none;
 }
 
-.graph-node-raw summary {
-  min-block-size: 28px;
-  border-radius: 4px;
+.graph-node-raw > summary {
+  min-block-size: 32px;
+  border-radius: var(--radius-control);
   cursor: pointer;
   list-style: none;
 }
 
-.graph-node-raw summary::-webkit-details-marker {
+.graph-node-raw > summary::-webkit-details-marker {
   display: none;
 }
 
-.graph-node-raw summary:hover {
+.graph-node-raw > summary:hover {
   background: var(--colorNeutralBackground1Hover, #f5f5f5);
 }
 
-.graph-node-raw summary:focus-visible {
+.graph-node-raw > summary:focus-visible {
   outline: 2px solid var(--colorStrokeFocus2, #242424);
   outline-offset: 1px;
 }
 
-.graph-node-raw[open] summary svg {
+.graph-node-raw[open] > summary svg {
   transform: rotate(90deg);
 }
 

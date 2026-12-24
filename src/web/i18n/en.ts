@@ -347,6 +347,30 @@ export const en = {
     'This response was generated for an older version of your edits. Create a new prompt.',
   'error.PATCH_PATH_INVALID':
     'A change path is invalid. Use the retry prompt to have the chat fix it.',
+  'error.PATCH_OUTSIDE_SCOPE':
+    'This response modifies paths outside the locked scope. Copy a retry prompt or unlock the scope to review it.',
+  'scope.selectMode': 'Select editable scope',
+  'scope.doneSelecting': 'Done selecting scope',
+  'scope.lockTarget': 'Lock editing scope to {{name}}',
+  'scope.unlockTarget': 'Unlock editing scope for {{name}}',
+  'scope.active': 'Editing scope locked (full JSON sent; edits restricted to locked scope)',
+  'scope.clear': 'Unlock scope',
+  'scope.unlockAndReview': 'Unlock scope and review response',
+  'reachability.title': 'Check static reachability',
+  'reachability.data': 'Data or variable reference ({{count}})',
+  'reachability.controlOnly': 'Execution order only ({{count}})',
+  'reachability.unreachable': 'Unreachable on static graph ({{count}})',
+  'reachability.none': 'None',
+  'reachability.boundary.external': 'External connection',
+  'reachability.boundary.termination': 'Termination',
+  'reachability.boundary.internal': 'In-flow processing',
+  'reachability.internalCount': 'In-flow processing ({{count}})',
+  'reachability.noteDynamic':
+    'Dynamic expression or variable references exist, so static tracing may not include every dependency.',
+  'reachability.noteTerminate':
+    'Includes a Terminate addition, removal, or edit, which may change whether downstream or parallel actions run.',
+  'reachability.disclaimer':
+    'Indirect effects through external databases, queues, or other flows are outside static reachability.',
   'error.PATCH_RESULT_INVALID':
     'Fix the JSON syntax or structure before applying a response or uploading.',
   'error.STALE_OPERATION':

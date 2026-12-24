@@ -1099,7 +1099,7 @@ a:focus-visible {
   gap: 8px;
 }
 .action-outline li button {
-  align-items: baseline;
+  align-items: center;
   padding-block: 6px;
 }
 .analysis-issues li button:where(:first-child) {
@@ -1108,14 +1108,36 @@ a:focus-visible {
   gap: 2px;
   padding-block: 8px;
 }
+.editor-assistance.editor-outline[role] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.editor-assistance.editor-outline .action-outline {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .action-outline li .outline-name {
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.outline-type {
+.outline-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
-  max-width: 40%;
+}
+.outline-lock {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+}
+.outline-lock svg {
+  width: 16px;
+  height: 16px;
 }
 .outline-type,
 .issue-owner {
@@ -1123,6 +1145,53 @@ a:focus-visible {
   color: #616161;
   font-size: 12px;
   font-weight: 400;
+}
+.outline-type {
+  flex-shrink: 0;
+}
+.action-outline li:where([data-scope-locked="root"]) > button {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.action-outline :where(li[data-scope-locked="root"]) :is(.outline-lock, .outline-type) {
+  color: var(--accent-strong);
+}
+.action-outline li:where([data-scope-locked="inside"]) > button {
+  background: var(--surface-subtle);
+  box-shadow: inset 2px 0 0 var(--accent-border);
+}
+.editor-outline-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-block-start: 8px;
+  padding: 8px 4px 0;
+  border-block-start: 1px solid var(--border);
+}
+.editor-outline-footer .fui-Button {
+  min-height: 32px;
+  height: auto;
+  max-width: 100%;
+  padding: 4px 8px;
+  white-space: normal;
+}
+.editor-outline-footer .fui-Button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+@media (forced-colors: active) {
+  .action-outline :where(li[data-scope-locked="root"]) > button,
+  .action-outline :where(li) button[aria-pressed="true"],
+  .graph-actions button[aria-pressed="true"],
+  .editor-outline-footer .fui-Button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .action-outline :where(li[data-scope-locked="inside"]) > button {
+    border-inline-start: 2px solid Highlight;
+  }
 }
 /* Account button states follow every lower-specificity button rule. */
 .account-actions button:hover,

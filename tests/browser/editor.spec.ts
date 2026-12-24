@@ -3444,3 +3444,466 @@ test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS 
   });
   expect(f.external).toEqual([]);
 });
+
+test('optional scope locking and on-demand static reachability preserve full JSON context, guard boundaries, and localize cleanly', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  const scopedFlow = {
+    ...initial,
+    triggers: {
+      Manual: { type: 'Request', kind: 'Button' },
+    },
+    actions: {
+      '001_Init_Status': {
+        type: 'InitializeVariable',
+        inputs: {
+          variables: [{ name: 'varStatus', type: 'string', value: 'pending' }],
+        },
+        runAfter: {},
+      },
+      '002_Audit_Parallel': {
+        type: 'Compose',
+        inputs: "@variables(concat('var', 'Dynamic'))",
+        runAfter: {},
+      },
+      '003_Tag_Run': {
+        type: 'Compose',
+        inputs: 'run-tag',
+        runAfter: {},
+      },
+      '010_Scope_Process': {
+        type: 'Scope',
+        actions: {
+          '011_Calc_Payload': {
+            type: 'Compose',
+            inputs: 'approved-payload',
+            runAfter: {},
+          },
+          '012_Set_Status': {
+            type: 'SetVariable',
+            inputs: { name: 'varStatus', value: 'approved' },
+            runAfter: { '011_Calc_Payload': ['Succeeded'] },
+          },
+        },
+        runAfter: { '001_Init_Status': ['Succeeded'] },
+      },
+      '080_Log_ControlOnly': {
+        type: 'Compose',
+        inputs: 'completed-step',
+        runAfter: { '010_Scope_Process': ['Succeeded'] },
+      },
+      '090_Send_Mail': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_office365',
+            connectionName: 'shared_office365',
+            operationId: 'SendEmailV2',
+          },
+          parameters: {
+            'emailMessage/To': 'ops@example.test',
+            'emailMessage/Subject': "@variables('varStatus')",
+            'emailMessage/Body': "@{outputs('011_Calc_Payload')}",
+          },
+        },
+        runAfter: { '080_Log_ControlOnly': ['Succeeded'] },
+      },
+      '100_End_Flow': {
+        type: 'Terminate',
+        inputs: { runStatus: 'Succeeded' },
+        runAfter: { '090_Send_Mail': ['Succeeded'] },
+      },
+    },
+  };
+  const scopedText = JSON.stringify(scopedFlow, null, 2);
+  const scopedHash = createHash('sha256').update(JSON.stringify(scopedFlow)).digest('hex');
+  const f = await fixture(page, 'writable', false, scopedText);
+
+  await expect(page.locator('.handoff-scope-lock')).toHaveCount(0);
+
+  const openOutline = page.getByRole('button', { name: 'アクション一覧', exact: true });
+  await openOutline.click();
+  const outlineSurface = page.locator('.editor-assistance.editor-outline:visible');
+  await expect(outlineSurface).toBeVisible();
+  const selectModeButton = outlineSurface.getByRole('button', {
+    name: '編集スコープを選択',
+    exact: true,
+  });
+  await expect(selectModeButton).toHaveAttribute('aria-pressed', 'false');
+  await selectModeButton.click();
+
+  const doneSelectingButton = outlineSurface.getByRole('button', {
+    name: 'スコープ選択を完了',
+    exact: true,
+  });
+  await expect(doneSelectingButton).toHaveAttribute('aria-pressed', 'true');
+
+  const scopeOutlineButton = outlineSurface
+    .locator('.action-outline')
+    .getByRole('button', { name: '010_Scope_Process', exact: true });
+  await expect(scopeOutlineButton).toHaveAttribute('aria-pressed', 'false');
+  await scopeOutlineButton.click();
+  await expect(outlineSurface).toBeVisible();
+  await expect(scopeOutlineButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    outlineSurface.locator('.action-outline li[data-scope-locked="root"]'),
+  ).toContainText('010_Scope_Process');
+  await expect(
+    outlineSurface.locator('.action-outline li[data-scope-locked="inside"]'),
+  ).toHaveCount(2);
+
+  await outlineSurface.evaluate(async (surface) => {
+    await Promise.allSettled(surface.getAnimations().map((animation) => animation.finished));
+  });
+  const outlineAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(outlineAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/scope-lock-outline-ja.png',
+    fullPage: true,
+    animations: 'disabled',
+  });
+
+  await page.keyboard.press('Escape');
+  await expect(outlineSurface).toBeHidden();
+
+  const scopeBanner = step(page, 1).locator('.handoff-scope-lock');
+  await expect(scopeBanner).toBeVisible();
+  await expect(scopeBanner).toContainText('編集スコープ固定中（全量送信・配下のみ変更許可）');
+  await expect(scopeBanner.locator('.handoff-scope-targets code')).toHaveText([
+    '010_Scope_Process',
+  ]);
+
+  const handoffAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(handoffAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/scope-lock-handoff-ja.png',
+    fullPage: true,
+    animations: 'disabled',
+  });
+
+  const openGraph = () =>
+    page.getByRole('button', { name: /^(フロー図|Flow diagram|แผนภาพโฟลว์)$/ }).click();
+  const pickNode = async (name: string) => {
+    const input = page.locator('.graph-dialog').getByRole('combobox');
+    await input.click();
+    await input.fill(name);
+    await page
+      .getByRole('option')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click();
+  };
+  await openGraph();
+  await expect(page.getByRole('button', { name: '全体を表示', exact: true })).toBeEnabled();
+  await pickNode('010_Scope_Process');
+  const inspectorLockButton = page
+    .locator('.graph-inspector')
+    .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true });
+  await expect(inspectorLockButton).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.graph-dialog').press('Escape');
+  await expect(page.locator('.graph-dialog')).toBeHidden();
+
+  const requestBox = step(page, 1).getByRole('textbox', {
+    name: '変更したい内容を入力',
+    exact: true,
+  });
+  await requestBox.fill('Scope 内に集計処理と異常時の終了を追加してください');
+  await step(page, 2)
+    .getByRole('button', { name: 'コピーしてチャットを開く', exact: true })
+    .click();
+  const lockedPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(lockedPrompt).toContain('"001_Init_Status"');
+  expect(lockedPrompt).toContain('"090_Send_Mail"');
+  expect(lockedPrompt).toContain('TARGET SCOPE LOCK');
+  expect(lockedPrompt).toContain('/actions/010_Scope_Process (010_Scope_Process, type: Scope)');
+  expect(lockedPrompt).toContain('042a_');
+  expect(lockedPrompt).toContain('do NOT renumber actions outside the locked scope');
+  expect(lockedPrompt).toContain(
+    'Action "011_Calc_Payload" (/actions/010_Scope_Process/actions/011_Calc_Payload) referenced outside by: 090_Send_Mail',
+  );
+  expect(lockedPrompt).toContain('Variable "varStatus" shared across the lock boundary');
+  expect(lockedPrompt).toContain(
+    'Dynamic expression or variable references exist outside the locked scope',
+  );
+
+  const outsideReply = JSON.stringify({
+    baseSha256: scopedHash,
+    summary: 'Update recipient outside locked scope',
+    messageMarkdown: 'Updated `090_Send_Mail` recipient.',
+    patch: [
+      {
+        op: 'replace',
+        path: '/actions/090_Send_Mail/inputs/parameters/emailMessage~1To',
+        value: 'audit@example.test',
+      },
+    ],
+  });
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, outsideReply);
+  await step(page, 3).getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+
+  const reviewDialog = page.locator('dialog.patch-review');
+  await expect(reviewDialog).toBeHidden();
+  const handoffError = step(page, 3).locator('.handoff-error');
+  await expect(handoffError).toBeVisible();
+  await expect(handoffError).toContainText(
+    '固定したスコープ外への変更が含まれています。修正用プロンプトをコピーするか、スコープ固定を解除してから確認してください。',
+  );
+  await expect(handoffError.locator('code')).toHaveText(
+    '/actions/090_Send_Mail/inputs/parameters/emailMessage~1To',
+  );
+
+  await step(page, 3)
+    .getByRole('button', { name: '修正用プロンプトをコピー', exact: true })
+    .click();
+  const repairPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(repairPrompt).toContain('PATCH_OUTSIDE_SCOPE');
+  expect(repairPrompt).toContain('/actions/010_Scope_Process');
+  expect(repairPrompt).toContain('/actions/090_Send_Mail/inputs/parameters/emailMessage~1To');
+
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, outsideReply);
+  await step(page, 3).getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+  await expect(handoffError).toBeVisible();
+  await step(page, 3)
+    .getByRole('button', { name: '固定を解除して回答を確認', exact: true })
+    .click();
+  await expect(page.locator('.handoff-scope-lock')).toHaveCount(0);
+  await expect(reviewDialog).toBeVisible();
+  await reviewDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await expect(reviewDialog).toBeHidden();
+
+  await openGraph();
+  await expect(page.getByRole('button', { name: '全体を表示', exact: true })).toBeEnabled();
+  await pickNode('010_Scope_Process');
+  const lockFromGraph = page
+    .locator('.graph-inspector')
+    .getByRole('button', { name: '編集対象を 010_Scope_Process に固定', exact: true });
+  await expect(lockFromGraph).toHaveAttribute('aria-pressed', 'false');
+  await lockFromGraph.click();
+  await expect(
+    page
+      .locator('.graph-inspector')
+      .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.graph-dialog').press('Escape');
+  await expect(scopeBanner).toBeVisible();
+
+  const inScopeReply = JSON.stringify({
+    baseSha256: scopedHash,
+    summary: 'Add 011a_Calc_Extra and failure Terminate inside 010_Scope_Process',
+    messageMarkdown:
+      '- Added `011a_Calc_Extra`\n- Updated `012_Set_Status`\n- Added `013a_Stop_Invalid`',
+    patch: [
+      {
+        op: 'add',
+        path: '/actions/010_Scope_Process/actions/011a_Calc_Extra',
+        value: {
+          type: 'Compose',
+          inputs: "@concat(outputs('011_Calc_Payload'), '-extra')",
+          runAfter: { '011_Calc_Payload': ['Succeeded'] },
+        },
+      },
+      {
+        op: 'replace',
+        path: '/actions/010_Scope_Process/actions/012_Set_Status/inputs/value',
+        value: "@outputs('011a_Calc_Extra')",
+      },
+      {
+        op: 'replace',
+        path: '/actions/010_Scope_Process/actions/012_Set_Status/runAfter',
+        value: { '011a_Calc_Extra': ['Succeeded'] },
+      },
+      {
+        op: 'add',
+        path: '/actions/010_Scope_Process/actions/013a_Stop_Invalid',
+        value: {
+          type: 'Terminate',
+          inputs: { runStatus: 'Failed' },
+          runAfter: { '012_Set_Status': ['Failed'] },
+        },
+      },
+    ],
+  });
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, inScopeReply);
+  await step(page, 3).getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+
+  await expect(reviewDialog).toBeVisible();
+  const reviewReachability = reviewDialog.locator('details.patch-review-reachability');
+  await expect(reviewReachability).toBeVisible();
+  expect(await reviewReachability.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await expect(reviewReachability.locator('.reachability-body')).toHaveCount(0);
+
+  await reviewReachability.locator(':scope > summary').click();
+  expect(await reviewReachability.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  await expect(reviewReachability).toContainText(
+    'Terminate の追加・削除・変更が含まれるため、後続や並列分岐の実行有無が変わる場合があります。',
+  );
+  await expect(reviewReachability).toContainText(
+    '動的な式参照または変数名が含まれるため、静的な参照追跡に現れない依存がある可能性があります。',
+  );
+  const reviewDataGroup = reviewReachability.locator('[data-reachability-group="data"]');
+  await expect(reviewDataGroup).toContainText('データ・変数参照あり（1）');
+  await expect(reviewDataGroup).toContainText('090_Send_Mail');
+  await expect(reviewDataGroup).toContainText('外部接続境界');
+  await expect(reviewDataGroup).toContainText('shared_office365 · SendEmailV2');
+
+  const reviewControlGroup = reviewReachability.locator('[data-reachability-group="controlOnly"]');
+  await expect(reviewControlGroup).toContainText('実行順のみ後続（2）');
+  await expect(reviewControlGroup).toContainText('100_End_Flow');
+  await expect(reviewControlGroup).toContainText('実行終了');
+  await expect(reviewControlGroup).toContainText('080_Log_ControlOnly');
+  await expect(reviewControlGroup).toContainText('フロー内処理');
+
+  const reviewUnreachableGroup = reviewReachability.locator(
+    '[data-reachability-group="unreachable"]',
+  );
+  await expect(reviewUnreachableGroup).toContainText('静的グラフ上で未到達（5）');
+  await expect(reviewUnreachableGroup.locator('details.reachability-internal')).toContainText(
+    'フロー内処理（5件）',
+  );
+  await expect(reviewReachability).toContainText(
+    '外部 DB・キュー・別フロー等を介した間接影響は静的解析の対象外です。',
+  );
+
+  const reviewAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(reviewAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/reachability-review-ja.png',
+    animations: 'disabled',
+  });
+
+  await reviewDialog.getByRole('button', { name: 'エディターに適用', exact: true }).click();
+  await expect(reviewDialog).toBeHidden();
+  await expect(scopeBanner).toBeVisible();
+
+  await openGraph();
+  await page.getByRole('radio', { name: '変更後', exact: true }).check();
+  await expect(page.getByRole('button', { name: '全体を表示', exact: true })).toBeEnabled();
+  await pickNode('010_Scope_Process');
+  const graphReachability = page.locator('.graph-inspector details.graph-node-reachability');
+  await expect(graphReachability).toBeVisible();
+  expect(await graphReachability.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await graphReachability.locator(':scope > summary').click();
+  expect(await graphReachability.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+
+  await expect(graphReachability).toContainText(
+    'Terminate の追加・削除・変更が含まれるため、後続や並列分岐の実行有無が変わる場合があります。',
+  );
+  await expect(graphReachability).toContainText(
+    '動的な式参照または変数名が含まれるため、静的な参照追跡に現れない依存がある可能性があります。',
+  );
+  await expect(graphReachability.locator('[data-reachability-group="data"]')).toContainText(
+    'shared_office365 · SendEmailV2',
+  );
+  await expect(graphReachability.locator('[data-reachability-group="controlOnly"]')).toContainText(
+    '100_End_Flow',
+  );
+  await expect(graphReachability.locator('[data-reachability-group="unreachable"]')).toContainText(
+    '002_Audit_Parallel',
+  );
+  await expect(graphReachability).toContainText(
+    '外部 DB・キュー・別フロー等を介した間接影響は静的解析の対象外です。',
+  );
+
+  const graphAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(graphAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/reachability-graph-ja.png',
+    animations: 'disabled',
+  });
+
+  await page.getByRole('button', { name: '詳細を下に表示', exact: true }).click();
+  await expect(page.locator('.graph-workbench')).toHaveAttribute('data-placement', 'bottom');
+  const bottomWidth = await graphReachability.evaluate((el) => el.getBoundingClientRect().width);
+  expect(bottomWidth).toBeGreaterThanOrEqual(260);
+  await page.getByRole('button', { name: '詳細を左に表示', exact: true }).click();
+  await page.locator('.graph-dialog').press('Escape');
+  await expect(page.locator('.graph-dialog')).toBeHidden();
+
+  const visibleTexts = () =>
+    page.evaluate(() => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const chunks: string[] = [];
+      while (walker.nextNode()) chunks.push(walker.currentNode.nodeValue ?? '');
+      return chunks.join('\n');
+    });
+
+  await selectLocale(page, 'th');
+  await expect(scopeBanner).toContainText(
+    'ล็อกขอบเขตการแก้ไขอยู่ (ส่งนิยามทั้งหมด แต่อนุญาตให้แก้เฉพาะภายในขอบเขต)',
+  );
+  await openGraph();
+  await expect(page.getByRole('button', { name: 'แสดงพอดีหน้าจอ', exact: true })).toBeEnabled();
+  if (!(await graphReachability.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await graphReachability.locator(':scope > summary').click();
+  }
+  await expect(graphReachability).toContainText('มีการอ้างอิงข้อมูลหรือตัวแปร (1)');
+  await expect(graphReachability).toContainText('ขอบเขตการเชื่อมต่อภายนอก');
+  await expect(graphReachability).toContainText('จบการทำงาน');
+  await expect(graphReachability).toContainText('การประมวลผลภายใน Flow');
+  expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
+  await page.locator('.graph-dialog').press('Escape');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'รายการแอ็กชัน', exact: true }).click();
+  await expect(outlineSurface).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await selectLocale(page, 'en');
+  await expect(scopeBanner).toContainText(
+    'Editing scope locked (full JSON sent; edits restricted to locked scope)',
+  );
+  await openGraph();
+  await expect(page.getByRole('button', { name: 'Fit to view', exact: true })).toBeEnabled();
+  if (!(await graphReachability.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await graphReachability.locator(':scope > summary').click();
+  }
+  await expect(graphReachability).toContainText('Data or variable reference (1)');
+  await expect(graphReachability).toContainText('External connection');
+  await expect(graphReachability).toContainText('Termination');
+  await expect(graphReachability).toContainText('In-flow processing');
+  expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
+  await page.locator('.graph-dialog').press('Escape');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Action outline', exact: true }).click();
+  await expect(outlineSurface).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
+
+  await selectLocale(page, 'ja');
+  await expect(scopeBanner).toContainText('編集スコープ固定中（全量送信・配下のみ変更許可）');
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  await scopeBanner.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: 'test-results/scope-lock-handoff-narrow-ja.png',
+    fullPage: true,
+    animations: 'disabled',
+  });
+
+  expect(f.writes).toEqual([]);
+  expect(f.external).toEqual([]);
+});

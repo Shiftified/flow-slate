@@ -10,6 +10,7 @@ import {
   projectGraph,
   visibleSelection,
 } from '../../../core/graph.js';
+import { hasTerminateChange } from '../../../core/patch-review.js';
 import { Icon } from '../../Icons.js';
 import type { GraphProps } from './Graph.js';
 import { GraphDetails } from './GraphDetails.js';
@@ -125,6 +126,13 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
   const comparison = useMemo(
     () => (before && after ? compareGraphs(before, after, pairs) : null),
     [before, after, pairs],
+  );
+  const terminateChanged = useMemo(
+    () =>
+      beforeSnapshot?.ok && afterSnapshot?.ok
+        ? hasTerminateChange(beforeSnapshot, afterSnapshot)
+        : false,
+    [beforeSnapshot, afterSnapshot],
   );
   const available = { before, after, compare: comparison };
   const mode: GraphMode =
@@ -335,12 +343,32 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
       </button>
     );
   };
+  const editableTarget =
+    controller.document.capability !== 'draft' ? counterpart('after') : undefined;
+  const canLockScope =
+    !!editableTarget && editableTarget.kind !== 'trigger' && editableTarget.kind !== 'branch';
+  const isLocked = canLockScope && controller.isScopeLocked(editableTarget.id);
+  const lockLabel = editableTarget
+    ? t(isLocked ? 'scope.unlockTarget' : 'scope.lockTarget', { name: editableTarget.name })
+    : '';
   const canCollapse =
     scene?.mode !== 'compare' && selected && scene?.proposal.eligible.has(selected.id);
   const isCollapsed = !!selected && scene?.proposal.collapsed.has(selected.id);
   const toggleLabel = t(isCollapsed ? 'graph.expand' : 'graph.collapse');
   const selectionTools = selected && (
     <>
+      {canLockScope && (
+        <button
+          type="button"
+          title={lockLabel}
+          aria-label={lockLabel}
+          aria-pressed={isLocked}
+          disabled={stale || loading || controller.busy}
+          onClick={() => controller.toggleScopeLock(editableTarget.id)}
+        >
+          <Icon name={isLocked ? 'lockClosed' : 'lockOpen'} />
+        </button>
+      )}
       {canCollapse && (
         <button
           type="button"
@@ -524,10 +552,26 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
             <div className="graph-properties">
               {sides.map((side) => {
                 const node = counterpart(side);
+                const sideSnapshot =
+                  side === 'before'
+                    ? beforeSnapshot?.ok
+                      ? beforeSnapshot
+                      : undefined
+                    : afterSnapshot?.ok
+                      ? afterSnapshot
+                      : undefined;
                 return (
                   <div key={side} className="graph-detail-side">
                     {mode === 'compare' && <div className="graph-actions">{jumpControl(side)}</div>}
-                    {node ? <GraphDetails node={node} /> : <p>{t('graph.absent')}</p>}
+                    {node ? (
+                      <GraphDetails
+                        node={node}
+                        snapshot={sideSnapshot}
+                        terminateChanged={side === 'after' && terminateChanged}
+                      />
+                    ) : (
+                      <p>{t('graph.absent')}</p>
+                    )}
                   </div>
                 );
               })}

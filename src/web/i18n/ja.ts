@@ -355,6 +355,29 @@ export const ja = {
     '回答の元になった定義と現在の編集内容が一致しません。最新のプロンプトを作り直してください。',
   'error.PATCH_PATH_INVALID':
     '変更先のパスが無効です。修正用プロンプトを使って回答を直してください。',
+  'error.PATCH_OUTSIDE_SCOPE':
+    '固定したスコープ外への変更が含まれています。修正用プロンプトをコピーするか、スコープ固定を解除してから確認してください。',
+  'scope.selectMode': '編集スコープを選択',
+  'scope.doneSelecting': 'スコープ選択を完了',
+  'scope.lockTarget': '編集対象を {{name}} に固定',
+  'scope.unlockTarget': '{{name}} のスコープ固定を解除',
+  'scope.active': '編集スコープ固定中（全量送信・配下のみ変更許可）',
+  'scope.clear': '固定を解除',
+  'scope.unlockAndReview': '固定を解除して回答を確認',
+  'reachability.title': '静的到達範囲を確認',
+  'reachability.data': 'データ・変数参照あり（{{count}}）',
+  'reachability.controlOnly': '実行順のみ後続（{{count}}）',
+  'reachability.unreachable': '静的グラフ上で未到達（{{count}}）',
+  'reachability.none': '該当なし',
+  'reachability.boundary.external': '外部接続境界',
+  'reachability.boundary.termination': '実行終了',
+  'reachability.boundary.internal': 'フロー内処理',
+  'reachability.internalCount': 'フロー内処理（{{count}}件）',
+  'reachability.noteDynamic':
+    '動的な式参照または変数名が含まれるため、静的な参照追跡に現れない依存がある可能性があります。',
+  'reachability.noteTerminate':
+    'Terminate の追加・削除・変更が含まれるため、後続や並列分岐の実行有無が変わる場合があります。',
+  'reachability.disclaimer': '外部 DB・キュー・別フロー等を介した間接影響は静的解析の対象外です。',
   'error.PATCH_RESULT_INVALID':
     'JSONの構文や構造に誤りがあります。修正するまで適用やアップロードはできません。',
   'error.STALE_OPERATION': '処理中に編集内容が変わりました。現在の内容でもう一度お試しください。',
