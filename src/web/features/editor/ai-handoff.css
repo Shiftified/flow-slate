@@ -21,7 +21,7 @@
   border-radius: var(--radius-surface);
   background: var(--surface-subtle);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
 }
 .workflow-step[aria-current] .handoff-attachment {
@@ -147,7 +147,7 @@
   flex: none;
   justify-content: center;
   background: var(--surface-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 .step-number svg {
   width: 16px;
@@ -249,7 +249,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink-3);
@@ -291,7 +291,7 @@
   display: block;
   color: #253345;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 12px;
   margin-top: 4px;
 }
 .ai-handoff .copied {
@@ -334,7 +334,7 @@
 .chat-address small {
   grid-column: 1 / -1;
   color: #a4262c;
-  font-size: 13px;
+  font-size: 12px;
 }
 .answer-choices {
   display: grid;
@@ -346,7 +346,7 @@
   background: var(--surface);
 }
 .answer-choices strong {
-  font-size: 13px;
+  font-size: 14px;
   padding: 10px 12px 6px;
 }
 .answer-choices button {

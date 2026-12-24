@@ -1,7 +1,7 @@
 .graph-node-details {
   min-inline-size: 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   color: var(--colorNeutralForeground1, #242424);
 }

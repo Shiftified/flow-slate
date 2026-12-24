@@ -39,7 +39,7 @@
 .editor-import-notice {
   margin: 0 0 12px;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -53,7 +53,7 @@
   border-radius: var(--radius-control);
   background: var(--surface-subtle);
   color: var(--danger);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -88,7 +88,7 @@
 .editor-import-empty {
   margin: 0;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -119,7 +119,7 @@
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   text-align: start;
   cursor: pointer;
   transition: background-color var(--motion-fast) var(--ease-standard);
@@ -168,7 +168,7 @@
 .editor-import-dirty p {
   margin: 0;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -202,7 +202,7 @@
   flex: 1 1 240px;
   min-inline-size: 0;
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
