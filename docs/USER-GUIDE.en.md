@@ -27,7 +27,7 @@ FlowSlate focuses on **editing existing Power Automate flows**. Keep using Power
 
 - **No autosave**: Closing the tab discards unsaved edits. Use **Save JSON** if you need to pause midway.
 - **Automatic backups before upload**: Every upload first saves the previous flow definition inside `.local/backups`.
-- **Check before pasting to AI**: Prompts include the open flow definition. Follow your company guidelines before pasting into an AI chat.
+- **Check before pasting to AI**: Each copied prompt includes your request, editing rules for the AI, and the open flow definition. Free or personal AI chats may use submitted text for model training. Use your company-approved AI chat and follow your company guidelines so you do not enter internal information into external AI services.
 - **Why some flows can’t be uploaded**: Flows you don’t have permission to edit, or flows with unpublished drafts in Power Automate, stay local-edit only for safety. Publish any pending draft in Power Automate first, then reopen the flow.
 
 ## When you’re done
