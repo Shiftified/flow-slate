@@ -12,7 +12,7 @@ import { EditorTool } from './EditorTool.js';
 import { downloadTextFile } from './JsonExport.js';
 import './local-import.css';
 
-function formatBackupDate(savedAt: string, language: string): string {
+export function formatBackupDate(savedAt: string, language: string): string {
   const date = new Date(savedAt);
   if (!Number.isFinite(date.getTime())) return savedAt;
   return date.toLocaleString(language, {
@@ -27,7 +27,7 @@ function formatBackupDate(savedAt: string, language: string): string {
   });
 }
 
-function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;

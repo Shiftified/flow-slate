@@ -14,6 +14,7 @@ import { PROMPT_DELIVERY_MODES } from '../../../core/prompt.js';
 import { Icon } from '../../Icons.js';
 import { AnswerDetails, AnswerMarkdown } from './AnswerDetails.js';
 import type { EditorController } from './controller.js';
+import { DonorPicker } from './DonorPicker.js';
 import { EditorTool } from './EditorTool.js';
 import { ManualCopy, PromptText } from './ManualCopy.js';
 import { type ChatPreference, saveChat } from './preferences.js';
@@ -37,10 +38,18 @@ function chatName(url?: string | null) {
 }
 export function AiHandoff({
   controller,
+  owner,
+  environmentId,
+  flowId,
+  connected,
   chat,
   onChatChange,
 }: {
   controller: EditorController;
+  owner: string;
+  environmentId: string;
+  flowId: string;
+  connected: boolean;
   chat: ChatPreference;
   onChatChange: (next: ChatPreference) => void;
 }) {
@@ -129,6 +138,13 @@ export function AiHandoff({
                 onClick={() => editRequest(true)}
               />
             )}
+            <DonorPicker
+              controller={controller}
+              owner={owner}
+              environmentId={environmentId}
+              flowId={flowId}
+              connected={connected}
+            />
             <Popover
               positioning="below-end"
               open={sampleMenu !== null}
@@ -215,6 +231,78 @@ export function AiHandoff({
             </div>
           </div>
         )}
+        {controller.donorAttachments.length > 0 && (
+          <div className="handoff-donors">
+            <div className="handoff-donors-head">
+              <span>
+                <Icon name="plug" />
+                {t('donor.active', { count: controller.donorAttachments.length })}
+              </span>
+              {controller.donorAttachments.length > 1 && (
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<Icon name="dismiss" />}
+                  disabled={controller.busy}
+                  onClick={() => controller.clearDonors()}
+                >
+                  {t('donor.clearAll')}
+                </Button>
+              )}
+            </div>
+            <ul className="handoff-donors-list">
+              {controller.donorAttachments.map((donor) => (
+                <li key={donor.key} className="handoff-donor-row">
+                  <div className="handoff-donor-top">
+                    <code
+                      className="handoff-donor-op"
+                      title={`${donor.actionName} (${donor.sourceLabel})`}
+                    >
+                      {`${donor.connector} · ${donor.operationId}`}
+                    </code>
+                    <button
+                      type="button"
+                      className="handoff-donor-remove"
+                      aria-label={t('donor.remove', { name: donor.actionName })}
+                      title={t('donor.remove', { name: donor.actionName })}
+                      disabled={controller.busy}
+                      onClick={() => controller.removeDonor(donor.key)}
+                    >
+                      <Icon name="dismiss" />
+                    </button>
+                  </div>
+                  {donor.status === 'missing' ? (
+                    <p className="handoff-donor-missing">
+                      <Icon name="warning" />
+                      <span>{t('donor.missingConnection', { connector: donor.connector })}</span>
+                    </p>
+                  ) : donor.options.length === 1 && donor.status === 'ready' ? (
+                    <code className="handoff-donor-bound">{donor.connectionName}</code>
+                  ) : (
+                    <select
+                      className="handoff-donor-select"
+                      aria-label={t('donor.selectConnection', { name: donor.actionName })}
+                      value={donor.status === 'ready' ? donor.connectionName : ''}
+                      disabled={controller.busy}
+                      onChange={(event) =>
+                        controller.selectDonorConnection(donor.key, event.target.value)
+                      }
+                    >
+                      {donor.status === 'choose' && (
+                        <option value="">{t('donor.chooseConnection')}</option>
+                      )}
+                      {donor.options.map((option) => (
+                        <option key={option.connectionName} value={option.connectionName}>
+                          {option.connectionName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <textarea
           id="ai-request"
           aria-label={t('editor.request')}
@@ -256,7 +344,7 @@ export function AiHandoff({
           className="step-primary"
           appearance={current === 2 ? 'primary' : 'secondary'}
           icon={<Icon name="copy" />}
-          disabled={disabled || !controller.request.trim()}
+          disabled={disabled || !controller.request.trim() || !controller.donorsReady}
           onClick={() => generate(true)}
         >
           {t('editor.copy')}

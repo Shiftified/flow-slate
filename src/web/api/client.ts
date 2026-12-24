@@ -14,6 +14,7 @@ import {
   backupContentSchema,
   backupsSchema,
   documentSchema,
+  donorActionsSchema,
   uploadResultSchema,
 } from '../../contracts/editor.js';
 import { INSTANCE_HEADER, ROUTES, type TransportError } from '../../contracts/protocol.js';
@@ -142,6 +143,13 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     request(`${ROUTES.triggerSummary}?${new URLSearchParams(row)}`, triggerSummarySchema, {
+      signal: signal ?? null,
+    }),
+  donorActions: (
+    target: { account: string; environmentId: string; flowId: string },
+    signal?: AbortSignal,
+  ) =>
+    request(`${ROUTES.donorActions}?${new URLSearchParams(target)}`, donorActionsSchema, {
       signal: signal ?? null,
     }),
   backups: (

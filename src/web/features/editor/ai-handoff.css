@@ -71,7 +71,8 @@
   padding-block: 6px;
   white-space: normal;
 }
-.handoff-scope-lock .fui-Button {
+.handoff-scope-lock .fui-Button,
+.handoff-donors-head .fui-Button {
   min-height: 32px;
   height: auto;
   max-width: 100%;
@@ -98,7 +99,7 @@
 .step-heading,
 .step-heading h2,
 .step-tools,
-.step-tools .step-tool,
+.step-tools > .step-tool,
 .step-number,
 .handoff-row,
 .handoff-row > span,
@@ -127,8 +128,8 @@
   flex: none;
   color: var(--ink-3);
 }
-.step-tools .fui-Button,
-.step-tools .step-tool {
+.step-tools > .fui-Button,
+.step-tools > .step-tool {
   color: inherit;
   min-width: 36px;
   min-height: 36px;
@@ -141,17 +142,17 @@
     background-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard);
 }
-.step-tools .step-tool:hover,
-.step-tools .fui-Button:hover:not(:disabled) {
+.step-tools > .step-tool:hover,
+.step-tools > .fui-Button:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--accent-strong);
 }
-.step-tools .step-tool[aria-expanded="true"],
-.step-tools .fui-Button[aria-expanded="true"] {
+.step-tools > .step-tool[aria-expanded="true"],
+.step-tools > .fui-Button[aria-expanded="true"] {
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
-.step-tools .step-tool:focus-visible {
+.step-tools > .step-tool:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -260,9 +261,379 @@
   overflow-wrap: anywhere;
 }
 @media (forced-colors: active) {
-  .handoff-scope-lock {
+  .handoff-scope-lock,
+  .handoff-donors {
     border-color: Highlight;
   }
+  .donor-picker-tab[aria-pressed="true"],
+  .donor-picker-action[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+.handoff-donors {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-surface);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.handoff-donors-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.handoff-donors-head > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1 1 10rem;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+.handoff-donors-head > :where(span) svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 2px;
+}
+.handoff-donors-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.handoff-donor-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  min-width: 0;
+}
+.handoff-donor-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.handoff-donor-op {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.handoff-donor-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.handoff-donor-remove svg {
+  width: 16px;
+  height: 16px;
+}
+.handoff-donor-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.handoff-donor-remove:disabled {
+  color: var(--ink-2);
+  cursor: default;
+}
+.handoff-donor-remove:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--accent-strong);
+}
+.handoff-donor-bound {
+  justify-self: start;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.handoff-donor-missing {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.handoff-donor-missing svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--danger);
+}
+.handoff-donor-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+.handoff-donor-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+.handoff-donor-select:hover:not(:disabled) {
+  border-color: var(--border-hover);
+}
+.donor-picker-count {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.donor-picker-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin-bottom: 12px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface-subtle);
+}
+.donor-picker-tab {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+.donor-picker-tab[aria-pressed="true"] {
+  background: var(--surface);
+  border-color: var(--border-popover);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.donor-picker-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.donor-picker-tab:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.donor-picker-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.donor-picker-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.donor-picker-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.donor-picker-env,
+.donor-picker-search {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.donor-picker-env:focus-visible,
+.donor-picker-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+.donor-picker-env:hover:not(:disabled),
+.donor-picker-search:hover:not(:disabled) {
+  border-color: var(--border-hover);
+}
+.donor-picker-back-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.donor-picker-source-name {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.donor-picker-empty {
+  margin: 0;
+  padding: 12px 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.donor-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-height: min(44dvh, 280px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.donor-picker-list li + li {
+  border-top: 1px solid var(--border);
+}
+.donor-picker-item,
+.donor-picker-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+.donor-picker-action[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+.donor-picker-item:focus-visible,
+.donor-picker-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.donor-picker-item:disabled,
+.donor-picker-action:disabled {
+  color: var(--ink-2);
+  cursor: default;
+}
+.donor-picker-item:hover:not(:disabled),
+.donor-picker-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.donor-picker-item svg {
+  flex: none;
+  color: var(--ink-2);
+}
+.donor-picker-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.donor-picker-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+}
+.donor-picker-action[aria-pressed="true"] .donor-picker-check {
+  background: var(--accent);
+  color: var(--surface);
+}
+.donor-picker-check svg {
+  width: 16px;
+  height: 16px;
+}
+.donor-picker-action-text {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.donor-picker-action-name {
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.donor-picker-action-op {
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.donor-picker-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .workflow-step p {
   margin: 0;
@@ -343,12 +714,21 @@
   }
 }
 @media (max-width: 860px), (pointer: coarse) {
-  .step-tools .fui-Button,
-  .step-tools .step-tool {
+  .step-tools > .fui-Button,
+  .step-tools > .step-tool,
+  .handoff-donor-remove {
     min-width: 44px;
     min-height: 44px;
     width: 44px;
     height: 44px;
+  }
+  .handoff-donors-head .fui-Button,
+  .handoff-donor-select,
+  .donor-picker-tab,
+  .donor-picker-env,
+  .donor-picker-search,
+  .donor-picker-dialog .fui-Button {
+    min-height: 44px;
   }
 }
 .handoff-error {

@@ -74,6 +74,21 @@ async function fixture(
       text: string;
       flowMismatch?: boolean;
     }[];
+    flows?: Record<string, unknown>[];
+    donorActionsByFlow?: Record<
+      string,
+      {
+        actions: {
+          id: string;
+          actionName: string;
+          connector: string;
+          apiId: string;
+          operationId: string;
+          parameters?: Record<string, unknown>;
+        }[];
+      }
+    >;
+    connectionReferences?: { connectionName: string; connector: string }[];
   } = {},
 ) {
   const flowName = options.name ?? 'Approval';
@@ -81,6 +96,7 @@ async function fixture(
   const writes: string[] = [];
   const reconciliations: unknown[] = [];
   let current = initialText;
+  let currentConnectionReferences = options.connectionReferences;
   await page.addInitScript(() => {
     window.testEditor = {
       prompt: '',
@@ -154,8 +170,13 @@ async function fixture(
         };
         break;
       case '/api/flows':
-        body = { flows: [], quarantined: 0 };
+        body = { flows: options.flows ?? [], quarantined: 0 };
         break;
+      case '/api/flows/donor-actions': {
+        const requestedFlowId = url.searchParams.get('flowId') ?? '';
+        body = options.donorActionsByFlow?.[requestedFlowId] ?? { actions: [] };
+        break;
+      }
       case '/api/flows/metadata':
         body = { available: true, solutionsAvailable: true, currentUserId: '', solutions: [] };
         break;
@@ -166,6 +187,9 @@ async function fixture(
           name: flowName,
           state: 'active',
           modifiedOn: '2026-11-19T03:42:10Z',
+          ...(currentConnectionReferences !== undefined
+            ? { connectionReferences: currentConnectionReferences }
+            : {}),
           text: current,
           pendingText: options.pendingText ?? null,
           capability,
@@ -289,6 +313,9 @@ async function fixture(
     reconciliations,
     setCurrent: (nextText: string) => {
       current = nextText;
+    },
+    setConnectionReferences: (next?: { connectionName: string; connector: string }[]) => {
+      currentConnectionReferences = next;
     },
     setUploadIssue: (nextIssue?: 'drift' | 'conflict' | 'backup' | 'expired') => {
       options.uploadIssue = nextIssue;
@@ -3903,6 +3930,353 @@ test('optional scope locking and on-demand static reachability preserve full JSO
     fullPage: true,
     animations: 'disabled',
   });
+
+  expect(f.writes).toEqual([]);
+  expect(f.external).toEqual([]);
+});
+
+test('donor action picker pre-checks connections, preserves compose draft across reload, and rejects leftover placeholders', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const teamsFlowId = '33333333-3333-3333-3333-333333333333';
+  const syncFlowId = '44444444-4444-4444-4444-444444444444';
+  const baseRow = {
+    provider: 'dataverse',
+    workflowId: null,
+    flowRpId: null,
+    state: 'active',
+    componentState: 0,
+    modifiedOn: '2026-11-19T03:42:10Z',
+    owner: 'Person',
+    ownerId: tenant,
+    owned: true,
+    managed: false,
+  };
+  const f = await fixture(page, 'writable', false, text, {
+    flows: [
+      { ...baseRow, id, workflowId: id, name: 'Approval' },
+      { ...baseRow, id: teamsFlowId, workflowId: teamsFlowId, name: 'Teams Notification Template' },
+      { ...baseRow, id: syncFlowId, workflowId: syncFlowId, name: 'Inventory Sync' },
+    ],
+    donorActionsByFlow: {
+      [teamsFlowId]: {
+        actions: [
+          {
+            id: '/actions/010_Post_Adaptive_Card',
+            actionName: '010_Post_Adaptive_Card',
+            connector: 'shared_teams',
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+            operationId: 'PostCardToConversation',
+            parameters: {
+              poster: '__DONOR_1__',
+              location: '__DONOR_2__',
+              'body/recipient': '__DONOR_3__',
+              'body/messageBody': '__DONOR_4__',
+              alert: true,
+            },
+          },
+          {
+            id: '/actions/020_Post_Message',
+            actionName: '020_Post_Message',
+            connector: 'shared_teams',
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+            operationId: 'PostMessageToConversation',
+            parameters: {
+              poster: '__DONOR_1__',
+            },
+          },
+        ],
+      },
+    },
+    connectionReferences: [
+      {
+        connectionName: 'shared_sharepointonline_1',
+        connector: 'shared_sharepointonline',
+      },
+      {
+        connectionName: 'shared_sharepointonline_2',
+        connector: 'shared_sharepointonline',
+      },
+    ],
+  });
+
+  const requestBox = step(page, 1).getByRole('textbox', {
+    name: '変更したい内容を入力',
+    exact: true,
+  });
+  const copyButton = step(page, 2).getByRole('button', {
+    name: 'コピーしてチャットを開く',
+    exact: true,
+  });
+
+  await expect(step(page, 1).locator('.handoff-donors')).toHaveCount(0);
+  await requestBox.fill('まずは通常の依頼コピーを確認');
+  await expect(copyButton).toBeEnabled();
+  await copyButton.click();
+  const plainPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(plainPrompt).not.toContain('REFERENCE_ACTION_SHAPES');
+  await step(page, 1).getByRole('button', { name: '依頼を編集', exact: true }).click();
+  await requestBox.fill('');
+
+  await step(page, 1).getByRole('button', { name: '参照アクションを添付…', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: '参照アクションを添付' });
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'Teams Notification Template' })).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'Inventory Sync' })).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'Approval', exact: true })).toHaveCount(0);
+
+  const pickerAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(pickerAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/donor-picker-dialog-ja.png',
+    animations: 'disabled',
+  });
+
+  await picker.getByRole('button', { name: 'Teams Notification Template' }).click();
+  const teamsCardAction = picker.getByRole('button', { name: /010_Post_Adaptive_Card/ });
+  await expect(teamsCardAction).toHaveAttribute('aria-pressed', 'false');
+  await teamsCardAction.click();
+  await expect(teamsCardAction).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.locator('.donor-picker-count')).toHaveText('1 / 2 件選択中');
+
+  await picker.getByRole('button', { name: 'ローカル JSON', exact: true }).click();
+  const localDonorFlow = {
+    $schema:
+      'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#',
+    contentVersion: '1.0.0.0',
+    triggers: {},
+    actions: {
+      '010_Get_Items': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_sharepointonline',
+            operationId: 'GetItems',
+            connectionName: 'shared_sharepointonline_other_tenant',
+          },
+          parameters: {
+            dataset: 'https://contoso.sharepoint.com/sites/ConfidentialHR',
+            table: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            $top: 50,
+          },
+        },
+      },
+      '020_Create_Item': {
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_sharepointonline',
+            operationId: 'PostItem',
+            connectionName: 'shared_sharepointonline_other_tenant',
+          },
+          parameters: {
+            dataset: 'https://contoso.sharepoint.com/sites/ConfidentialHR',
+            table: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'item/Title': 'Secret Row',
+          },
+        },
+      },
+    },
+  };
+  await picker.locator('input[type="file"]').setInputFiles({
+    name: 'sharepoint-template.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(localDonorFlow, null, 2)),
+  });
+
+  const spGetItemsAction = picker.getByRole('button', { name: /010_Get_Items/ });
+  const spCreateItemAction = picker.getByRole('button', { name: /020_Create_Item/ });
+  await expect(spGetItemsAction).toBeEnabled();
+  await expect(spCreateItemAction).toBeEnabled();
+  await spGetItemsAction.click();
+  await expect(spGetItemsAction).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.locator('.donor-picker-count')).toHaveText('2 / 2 件選択中');
+  await expect(spCreateItemAction).toBeDisabled();
+  await expect(spGetItemsAction).toBeEnabled();
+
+  await picker.getByRole('button', { name: '完了', exact: true }).click();
+  await expect(picker).toBeHidden();
+
+  const donorsCard = step(page, 1).locator('.handoff-donors');
+  await expect(donorsCard).toBeVisible();
+  await expect(donorsCard).toContainText('参照アクション（2件）');
+  await expect(donorsCard.locator('.handoff-donor-missing')).toContainText(
+    'このフローに shared_teams の接続参照がありません。先に Power Automate Designer で接続を追加してから再読み込みしてください。',
+  );
+  const spSelect = donorsCard.getByRole('combobox', {
+    name: '010_Get_Items に使う接続参照',
+    exact: true,
+  });
+  await expect(spSelect).toHaveValue('');
+
+  const draftRequest = '承認結果を SharePoint 一覧から取得し Teams カードで通知してください';
+  await requestBox.fill(draftRequest);
+  await expect(copyButton).toBeDisabled();
+
+  const attachedAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(attachedAxe.violations).toEqual([]);
+  await page.screenshot({
+    path: 'test-results/donor-handoff-attached-ja.png',
+    fullPage: true,
+    animations: 'disabled',
+  });
+
+  f.setConnectionReferences([
+    {
+      connectionName: 'shared_sharepointonline_1',
+      connector: 'shared_sharepointonline',
+    },
+    {
+      connectionName: 'shared_sharepointonline_2',
+      connector: 'shared_sharepointonline',
+    },
+    {
+      connectionName: 'shared_teams_approvals',
+      connector: 'shared_teams',
+    },
+  ]);
+
+  await page.getByRole('button', { name: '再読み込み', exact: true }).click();
+  await expect(
+    step(page, 1).getByRole('textbox', { name: '変更したい内容を入力', exact: true }),
+  ).toHaveValue(draftRequest);
+  const reloadedDonors = step(page, 1).locator('.handoff-donors');
+  await expect(reloadedDonors).toBeVisible();
+  await expect(reloadedDonors.locator('.handoff-donor-missing')).toHaveCount(0);
+  await expect(reloadedDonors.locator('.handoff-donor-bound')).toHaveText('shared_teams_approvals');
+
+  const reloadedCopy = step(page, 2).getByRole('button', {
+    name: 'コピーしてチャットを開く',
+    exact: true,
+  });
+  await expect(reloadedCopy).toBeDisabled();
+
+  await reloadedDonors
+    .getByRole('combobox', { name: '010_Get_Items に使う接続参照', exact: true })
+    .selectOption('shared_sharepointonline_2');
+  await expect(reloadedCopy).toBeEnabled();
+  await reloadedCopy.click();
+
+  const donorPrompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(donorPrompt).toContain('REFERENCE_ACTION_SHAPES');
+  expect(donorPrompt).toContain('"operationId": "PostCardToConversation"');
+  expect(donorPrompt).toContain('"connectionName": "shared_teams_approvals"');
+  expect(donorPrompt).toContain('"operationId": "GetItems"');
+  expect(donorPrompt).toContain('"connectionName": "shared_sharepointonline_2"');
+  expect(donorPrompt).toContain('"__DONOR_1__"');
+  expect(donorPrompt).toContain('"__DONOR_6__"');
+  expect(donorPrompt).toContain('"$top": 50');
+  expect(donorPrompt).toContain('"alert": true');
+  expect(donorPrompt).not.toContain('ConfidentialHR');
+  expect(donorPrompt).not.toContain('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  expect(donorPrompt).not.toContain('shared_sharepointonline_other_tenant');
+
+  const placeholderReply = JSON.stringify({
+    baseSha256: hash,
+    summary: 'Add Teams card notification',
+    messageMarkdown: 'Added `020_Notify_Teams`.',
+    patch: [
+      {
+        op: 'add',
+        path: '/actions/020_Notify_Teams',
+        value: {
+          type: 'OpenApiConnection',
+          inputs: {
+            host: {
+              apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+              operationId: 'PostCardToConversation',
+              connectionName: 'shared_teams_approvals',
+            },
+            parameters: {
+              poster: 'Flow bot',
+              location: 'Chat with Flow bot',
+              'body/recipient': 'approvers@example.test',
+              'body/messageBody': '__DONOR_1__',
+              alert: true,
+            },
+          },
+          runAfter: { Before: ['Succeeded'] },
+        },
+      },
+    ],
+  });
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, placeholderReply);
+  await step(page, 3).getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+
+  const reviewDialog = page.locator('dialog.patch-review');
+  await expect(reviewDialog).toBeHidden();
+  const handoffError = step(page, 3).locator('.handoff-error');
+  await expect(handoffError).toBeVisible();
+  await expect(handoffError).toContainText(
+    '参照アクションの仮置き値（__DONOR_）が回答に残っています。修正用プロンプトをコピーして実際の値または式に置き換えてもらってください。',
+  );
+  await expect(handoffError.locator('code')).toHaveText(
+    '/actions/020_Notify_Teams/inputs/parameters/body~1messageBody',
+  );
+
+  const cleanReply = JSON.stringify({
+    baseSha256: hash,
+    summary: 'Add SharePoint GetItems and Teams card notification',
+    messageMarkdown: 'Added `010_Get_ApprovalItems` and `020_Notify_Teams`.',
+    patch: [
+      {
+        op: 'add',
+        path: '/actions/010_Get_ApprovalItems',
+        value: {
+          type: 'OpenApiConnection',
+          inputs: {
+            host: {
+              apiId: '/providers/Microsoft.PowerApps/apis/shared_sharepointonline',
+              operationId: 'GetItems',
+              connectionName: 'shared_sharepointonline_2',
+            },
+            parameters: {
+              dataset: 'https://contoso.sharepoint.com/sites/Operations',
+              table: '12121212-3434-5656-7878-909090909090',
+              $top: 50,
+            },
+          },
+          runAfter: { Before: ['Succeeded'] },
+        },
+      },
+      {
+        op: 'add',
+        path: '/actions/020_Notify_Teams',
+        value: {
+          type: 'OpenApiConnection',
+          inputs: {
+            host: {
+              apiId: '/providers/Microsoft.PowerApps/apis/shared_teams',
+              operationId: 'PostCardToConversation',
+              connectionName: 'shared_teams_approvals',
+            },
+            parameters: {
+              poster: 'Flow bot',
+              location: 'Chat with Flow bot',
+              'body/recipient': 'approvers@example.test',
+              'body/messageBody': "@string(outputs('010_Get_ApprovalItems')?['body/value'])",
+              alert: true,
+            },
+          },
+          runAfter: { '010_Get_ApprovalItems': ['Succeeded'] },
+        },
+      },
+    ],
+  });
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, cleanReply);
+  await step(page, 3).getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+  await expect(reviewDialog).toBeVisible();
+  await reviewDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await expect(reviewDialog).toBeHidden();
 
   expect(f.writes).toEqual([]);
   expect(f.external).toEqual([]);
