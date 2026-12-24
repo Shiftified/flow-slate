@@ -14,6 +14,12 @@ Use Node.js 22.12 or newer. Install the exact lock with `npm ci`, then install C
 
 `npm run compile:node` emits the shared Node modules for unit tests and the development server into `.cache/node`. `npm run verify` compiles them once. Standalone `npm test`, `npm run test:browser` and `npm run dev` compile before use. `npm run test:browser:run` requires an existing build and Node compilation.
 
+## Documentation checks
+
+Pull requests limited to the root README files and Markdown under `docs/` run link checks and a read-only Biome formatting check in the existing `verify` job. This path uses the Biome version in `package-lock.json` and skips the application build and browser setup.
+
+To fix a formatting error locally after `npm ci`, run `npx biome format --write docs/THAI-STYLE-GUIDE.md` with the affected file path. Review the diff before committing.
+
 ## Inspect dependencies and browsing cost
 
 `npm run maintenance:deps` uses the authenticated GitHub CLI to list open Dependabot PRs. An empty list stops the inspection. Add `-- <PR-number>` to inspect one Dependabot PR, including a closed or merged PR. The read-only report includes the current remote main SHA, each PR's base and head, changed files, checks and recent CI job steps. A successful job with a skipped `Validate application` step is not a full test pass. Inspect the actual diff, compatibility and official release information before deciding to merge. Recheck the base and head immediately before integration.
