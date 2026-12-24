@@ -1,4 +1,4 @@
-import { analyzeDefinition } from './analysis.js';
+import { analyzeDefinition, jsonPointer } from './analysis.js';
 import { type FlowDefinition, isRecord, structurallyEqual } from './definition.js';
 export const PATCH_ISSUES = [
   'PATCH_INVALID',
@@ -8,6 +8,7 @@ export const PATCH_ISSUES = [
   'PATCH_PATH_INVALID',
   'PATCH_OUTSIDE_SCOPE',
   'PATCH_RESULT_INVALID',
+  'PATCH_DONOR_PLACEHOLDER',
 ] as const;
 export class PatchError extends Error {
   constructor(
@@ -157,6 +158,29 @@ function arrayIndex(token: string, length: number, append: boolean, path: string
     throw new PatchError('PATCH_PATH_INVALID', path);
   return index;
 }
+const DONOR_PLACEHOLDER_PREFIX = '__DONOR_';
+function assertNoDonorPlaceholder(value: unknown, currentPath: string): void {
+  if (typeof value === 'string') {
+    if (value.includes(DONOR_PLACEHOLDER_PREFIX))
+      throw new PatchError('PATCH_DONOR_PLACEHOLDER', currentPath);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      assertNoDonorPlaceholder(value[index], `${currentPath}/${index}`);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      const childPath = `${currentPath}${jsonPointer([key])}`;
+      if (key.includes(DONOR_PLACEHOLDER_PREFIX))
+        throw new PatchError('PATCH_DONOR_PLACEHOLDER', childPath);
+      assertNoDonorPlaceholder(entry, childPath);
+    }
+  }
+}
+
 export function applyAnswer(
   definition: FlowDefinition,
   envelope: PatchEnvelope,
@@ -178,6 +202,15 @@ export function applyAnswer(
       );
       if (!allowed) throw new PatchError('PATCH_OUTSIDE_SCOPE', operation.path);
     }
+  }
+  for (const operation of envelope.patch) {
+    const opTokens = pointer(operation.path);
+    if (
+      operation.path.includes(DONOR_PLACEHOLDER_PREFIX) ||
+      opTokens.some((token) => token.includes(DONOR_PLACEHOLDER_PREFIX))
+    )
+      throw new PatchError('PATCH_DONOR_PLACEHOLDER', operation.path);
+    if (operation.op !== 'remove') assertNoDonorPlaceholder(operation.value, operation.path);
   }
   // All operations affect only this detached copy. Failure never returns partial work.
   let result: unknown = structuredClone(definition);

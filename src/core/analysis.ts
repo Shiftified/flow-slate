@@ -122,6 +122,45 @@ function sourceIndex(text: string) {
   return { keys, values, properties };
 }
 
+export function walkExecutableActions(
+  container: unknown,
+  onAction: (entry: {
+    name: string;
+    type: string;
+    path: string[];
+    pointer: string;
+    value: Record<string, unknown>;
+  }) => void,
+): void {
+  function visit(current: unknown, path: string[]) {
+    if (!isRecord(current)) return;
+    for (const [name, value] of Object.entries(current)) {
+      if (!isRecord(value)) continue;
+      const actionPath = [...path, name];
+      const type = typeof value.type === 'string' ? value.type : '';
+      onAction({
+        name,
+        type,
+        path: actionPath,
+        pointer: jsonPointer(actionPath),
+        value,
+      });
+      if (EXECUTABLE_CONTAINERS.has(type)) visit(value.actions, [...actionPath, 'actions']);
+      if (type === 'If' && isRecord(value.else))
+        visit(value.else.actions, [...actionPath, 'else', 'actions']);
+      if (type === 'Switch') {
+        if (isRecord(value.cases))
+          for (const [branchName, branch] of Object.entries(value.cases))
+            if (isRecord(branch))
+              visit(branch.actions, [...actionPath, 'cases', branchName, 'actions']);
+        if (isRecord(value.default))
+          visit(value.default.actions, [...actionPath, 'default', 'actions']);
+      }
+    }
+  }
+  visit(container, ['actions']);
+}
+
 export function analyzeDefinition(text: string) {
   const parsed = readDefinition(text);
   if (!parsed.ok) return { ok: false as const, issue: parsed.issue, actions: [], issues: [] };
