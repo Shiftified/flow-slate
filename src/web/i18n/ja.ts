@@ -292,6 +292,19 @@ export const ja = {
   'editor.reviewKind.changed': '変更',
   'editor.reviewConnection': '接続参照',
   'editor.reviewBinding': '{{name}} の接続先',
+  'editor.reviewRenamedGroup': 'リネーム済み（{{count}}件）',
+  'editor.reviewNoteGuardrailRemoved': '{{name}} の {{setting}} 設定が削除されています',
+  'editor.reviewNoteGuardrailChanged': '{{name}} の {{setting}} 設定が変更されています',
+  'editor.reviewNoteLoopItemChanged':
+    '{{name}} の item() が参照する Foreach（{{loop}}）が変わっています',
+  'editor.reviewNoteLoopItemUnbound': '{{name}} の item() が Foreach の外へ移動しています',
+  'editor.reviewNoteVariableOverlapSelf':
+    '{{name}} の並列実行（repetitions: {{repetitions}}）で変数 {{variable}} に書き込んでいます',
+  'editor.reviewNoteVariableOverlapBranches':
+    '並列に重なるループ（{{loops}}）で同じ変数 {{variable}} に書き込んでいます',
+  'editor.reviewNoteRunAfterChanged':
+    '{{name}} → {{prerequisite}} の runAfter 状態が変わっています（{{changes}}）',
+  'editor.reviewCodepoints': '文字コード: {{codes}}',
   'editor.upload': '変更をアップロード',
   'editor.confirmUpload': 'アップロード',
   'editor.confirmProviderUpload':

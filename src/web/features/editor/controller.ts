@@ -12,7 +12,11 @@ import {
   PatchError,
   parseAnswer,
 } from '../../../core/patch.js';
-import { type PatchReviewChange, reviewPatchChanges } from '../../../core/patch-review.js';
+import {
+  type PatchReviewChange,
+  type PatchReviewContext,
+  reviewPatch,
+} from '../../../core/patch-review.js';
 import {
   buildPrompt,
   type PromptAttachment,
@@ -84,6 +88,7 @@ type Handoff = (
       snapshot: ReturnType<EditorController['capture']>;
       next: string;
       changes: PatchReviewChange[];
+      context: PatchReviewContext;
       choice?: AnswerChoice;
     } & Explanation)
 ) & { choices?: readonly AnswerChoice[] };
@@ -694,9 +699,13 @@ export class EditorController {
           throw new EditorError('STALE_OPERATION');
         const candidate = applyAnswer(parsed.definition, envelope, hash);
         const next = candidate.text;
-        const changes = reviewPatchChanges(parsed, candidate).sort(
-          (a, b) => Number(b.connection) - Number(a.connection),
+        const { changes: rawChanges, context } = reviewPatch(parsed, candidate);
+        const foldedPaths = new Set(
+          context.renames.flatMap((item) => [item.beforePath, item.afterPath]),
         );
+        const rank = (item: PatchReviewChange) =>
+          foldedPaths.has(item.path) ? 0 : item.connection ? 2 : 1;
+        const changes = rawChanges.sort((a, b) => rank(b) - rank(a));
         const explanation = {
           summary: envelope.summary,
           ...(envelope.messageMarkdown ? { messageMarkdown: envelope.messageMarkdown } : {}),
@@ -711,6 +720,7 @@ export class EditorController {
             snapshot,
             next,
             changes,
+            context,
             ...explanation,
             ...(choice ? { choice } : {}),
             ...alternatives,

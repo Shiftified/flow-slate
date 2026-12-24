@@ -1152,7 +1152,8 @@ test('chat handoff recovers from clipboard denial and an invalid path in the sam
     window.testEditor.prompt = reply;
   }, validAnswer);
   await clipboard.click();
-  await expect(review.getByText('Approval_result', { exact: true })).toBeVisible();
+  await review.getByText('リネーム済み（1件）', { exact: true }).click();
+  await expect(review.getByText('Before → Approval_result', { exact: true })).toBeVisible();
   await page.screenshot({ animations: 'disabled', path: 'test-results/e-06-valid-review-ja.png' });
   await review.getByRole('button', { name: 'キャンセル', exact: true }).click();
   await expect(review).toBeHidden();
@@ -2461,6 +2462,164 @@ test('500 nested edits expose references and AI reasoning before a single undoab
   expect(f.writes).toEqual([]);
   expect(f.external).toEqual([]);
 });
+test('patch review folds pure renames and surfaces risk notes and confusable characters', async ({
+  page,
+}) => {
+  const connector = (connectionName: string) => ({
+    type: 'OpenApiConnection',
+    inputs: { host: { connectionName, apiId: 'shared_sharepointonline' } },
+  });
+  const after = (name: string, ...statuses: string[]) => ({ runAfter: { [name]: statuses } });
+  const http = { type: 'Http', inputs: { method: 'GET', uri: 'https://example.org/items' } };
+  const format = { type: 'Compose', inputs: "@body('001_Get_Items')" };
+  const child = { type: 'Compose', inputs: 'nested' };
+  const routes = (japanese: string, thai: string) => ({
+    type: 'Switch',
+    expression: "@variables('Status')",
+    cases: {
+      Japanese: { case: japanese, actions: {} },
+      Thai: { case: thai, actions: {} },
+    },
+    default: { actions: {} },
+  });
+  const loop = (foreach: string, fields = {}) => ({
+    type: 'Foreach',
+    foreach,
+    actions: { Set_Status: { type: 'SetVariable', inputs: { name: 'Status', value: '@item()' } } },
+    ...fields,
+  });
+  const original = {
+    ...initial,
+    actions: {
+      '001_Get_Items': {
+        ...http,
+        runtimeConfiguration: { paginationPolicy: { minimumItemCount: 5000 } },
+      },
+      '002_Format': { ...format, ...after('001_Get_Items', 'Succeeded') },
+      '003_Notify': {
+        type: 'Compose',
+        inputs: "@outputs('002_Format')",
+        ...after('002_Format', 'Succeeded'),
+      },
+      Group: { type: 'Scope', actions: { '004_Child': child } },
+      Save: connector('old-connection'),
+      Route: routes('承認\u3000済み', 'ด\u0E33เนินการ'),
+      Each: loop("@variables('Pending')"),
+      Cleanup: { type: 'Compose', inputs: 'done', ...after('Save', 'Succeeded', 'Skipped') },
+    },
+  };
+  const next = {
+    ...original.actions,
+    '001_Get_Items': http,
+    '002_Validate': { type: 'Compose', inputs: 'valid' },
+    '003_Format': original.actions['002_Format'],
+    '004_Notify': {
+      type: 'Compose',
+      inputs: "@outputs('003_Format')",
+      ...after('003_Format', 'Succeeded'),
+    },
+    Group: { type: 'Scope', actions: { '005_Child': child } },
+    Save: connector('new-connection'),
+    Route: routes('承認 済み', 'ด\u0E4D\u0E32เนินการ'),
+    Each: loop("@variables('Approved')", {
+      runtimeConfiguration: { concurrency: { repetitions: 20 } },
+    }),
+    Cleanup: { type: 'Compose', inputs: 'done', ...after('Save', 'Succeeded') },
+  };
+  const { '002_Format': _format, '003_Notify': _notify, ...actions } = next;
+  const f = await fixture(page, 'writable', false, JSON.stringify(original, null, 2));
+  await page.evaluate(
+    (value) => {
+      window.testEditor.prompt = value;
+    },
+    JSON.stringify({
+      baseSha256: createHash('sha256').update(JSON.stringify(original)).digest('hex'),
+      summary: '検証を追加し、番号を更新',
+      patch: [{ op: 'replace', path: '/actions', value: actions }],
+    }),
+  );
+  await page.getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+  const review = page.getByRole('dialog', { name: '変更を確認' });
+  await expect(review.locator('.patch-review-notes li')).toHaveText([
+    '001_Get_Items の paginationPolicy 設定が削除されています',
+    'Set_Status の item() が参照する Foreach（Each）が変わっています',
+    'Each の並列実行（repetitions: 20）で変数 Status に書き込んでいます',
+    'Cleanup → Save の runAfter 状態が変わっています（−Skipped）',
+  ]);
+
+  const summaries = review.locator('.patch-review-list:not(.patch-review-rename-items) summary');
+  await expect(summaries.first()).toContainText('connectionName');
+  await expect(review.getByText('"new-connection"')).toBeVisible();
+  await expect(review.getByText('文字コード: U+3000 → U+0020', { exact: true })).toBeVisible();
+  await expect(
+    review.getByText('文字コード: U+0E33 → U+0E4D U+0E32', { exact: true }),
+  ).toBeVisible();
+  await expect(review.getByText('"承認 済み"', { exact: true }).last()).toBeVisible();
+  await expect(summaries.filter({ hasText: /_(?:Format|Notify|Child)/ })).toHaveCount(0);
+
+  const group = review.locator('.patch-review-renames');
+  const groupSummary = review.getByText('リネーム済み（3件）', { exact: true });
+  const rename = group.getByText('002_Format → 003_Format', { exact: true });
+  await expect(groupSummary).toBeVisible();
+  await expect(rename).toBeHidden();
+  const lastRow = await summaries.last().boundingBox();
+  const groupBox = await groupSummary.boundingBox();
+  expect(groupBox?.y).toBeGreaterThan(lastRow?.y ?? Number.POSITIVE_INFINITY);
+  await groupSummary.click();
+  await expect(group.getByText('003_Notify → 004_Notify', { exact: true })).toBeVisible();
+  await expect(group.getByText('004_Child → 005_Child', { exact: true })).toBeVisible();
+  await expect(group.getByText('actions / Group / actions /')).toBeVisible();
+  await expect(group.locator('pre')).toHaveCount(0);
+  await rename.click();
+  await expect(group.locator('pre')).toHaveCount(2);
+  await expect(group.locator('pre').first()).toContainText("@body('001_Get_Items')");
+  await expect(
+    group.getByText('/actions/002_Format → /actions/003_Format', { exact: true }),
+  ).toBeVisible();
+  const scan = await new AxeBuilder({ page })
+    .include('.patch-review[open]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(scan.violations).toEqual([]);
+
+  const search = review.getByRole('searchbox');
+  await search.fill('004_Notify');
+  await expect(review.getByText('1 / 14')).toBeVisible();
+  await expect(group).toHaveCount(0);
+  await expect(summaries).toHaveCount(1);
+  await expect(summaries).toContainText('004_Notify');
+  await expect(summaries).toContainText('追加');
+  await search.fill('');
+  await expect(groupSummary).toBeVisible();
+  await expect(rename).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await groupSummary.click();
+  await expect(rename).toBeVisible();
+  await review.screenshot({ path: 'test-results/editor-rename-review-ja.png' });
+
+  await review.getByRole('button', { name: '14件すべて適用' }).click();
+  await expect(review).toBeHidden();
+  expect(JSON.parse(await exported(page)).actions).toEqual(actions);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole('button', { name: 'フロー図', exact: true }).click();
+  await expect(page.getByRole('radio', { name: '比較', exact: true })).toBeChecked();
+  await expect(page.getByRole('button', { name: '全体を表示', exact: true })).toBeEnabled();
+  const picker = page.getByRole('combobox', { name: 'アクションを選択', exact: true });
+  await picker.click();
+  await picker.fill('003_Format');
+  await page
+    .getByRole('option')
+    .filter({ has: page.getByText('003_Format', { exact: true }) })
+    .click();
+  await expect(page.locator('.graph-inspector')).toContainText('リネーム済み');
+  await expect(page.getByRole('button', { name: '変更前のJSONへ移動' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '変更後のJSONへ移動' })).toBeEnabled();
+  await page.screenshot({ path: 'test-results/graph-rename-compare-ja.png' });
+  expect(f.writes).toEqual([]);
+  expect(f.external).toEqual([]);
+});
+
 async function acceptAnswer(page: Page, response: string) {
   await page.evaluate((value) => {
     window.testEditor.prompt = value;
