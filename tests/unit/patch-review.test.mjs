@@ -4,6 +4,7 @@ import { analyzeDefinition } from '../../.cache/node/core/analysis.js';
 import { applyAnswer } from '../../.cache/node/core/patch.js';
 import {
   reviewPatchChanges as compare,
+  reviewPatchContext,
   reviewUploadConnections,
 } from '../../.cache/node/core/patch-review.js';
 
@@ -223,4 +224,479 @@ test('array edits are one review item and unchanged connection nodes stay unmark
   after.custom[0].$connection.first = 'bind';
   after.custom[0].value = 'before';
   assert.deepEqual(reviewPatchChanges(before, after), []);
+});
+
+const contextOf = (before, after) => {
+  const [left, right] = [before, after].map((value) => analyzeDefinition(JSON.stringify(value)));
+  const context = reviewPatchContext(left, right);
+  const changes = compare(left, right);
+  const paths = (kind) => changes.filter((row) => row.kind === kind).map((row) => row.path);
+  for (const { beforePath, afterPath } of context.renames) {
+    assert.ok(paths('removed').includes(beforePath));
+    assert.ok(paths('added').includes(afterPath));
+  }
+  for (const path of context.codepoints.keys())
+    assert.ok(
+      changes.some((row) => row.path === path),
+      path,
+    );
+  return context;
+};
+const actionContext = (before, after) =>
+  contextOf(flow({ actions: before }), flow({ actions: after }));
+const notesOf = (kind, before, after) =>
+  actionContext(before, after).notes.filter((note) => note.kind === kind);
+const compose = (inputs, fields = {}) => ({ type: 'Compose', inputs, ...fields });
+const runAfter = (name, ...statuses) => ({ runAfter: { [name]: statuses } });
+
+test('context folds only the topmost pure renames that match review rows', () => {
+  const scope = (value) => ({
+    type: 'Scope',
+    description: 'work',
+    actions: { Child: compose(value) },
+  });
+  const renames = (before, after) =>
+    actionContext(before, after).renames.map((row) => [row.beforePath, row.afterPath]);
+  assert.deepEqual(renames({ '001_Scope': scope(1) }, { '002_Scope': scope(1) }), [
+    ['/actions/001_Scope', '/actions/002_Scope'],
+  ]);
+  assert.deepEqual(renames({ '001_Scope': scope(1) }, { '002_Scope': scope(2) }), []);
+  assert.deepEqual(renames({ Child: compose(1) }, { Wrapper: scope(1) }), []);
+  assert.deepEqual(renames({ '001_A': compose(1) }, { '002_A': compose(2) }), []);
+  assert.deepEqual(actionContext({ '001/~': compose(1) }, { '002/~': compose(1) }).renames, [
+    {
+      beforePath: '/actions/001~1~0',
+      afterPath: '/actions/002~1~0',
+      beforeName: '001/~',
+      afterName: '002/~',
+      before: compose(1),
+      after: compose(1),
+    },
+  ]);
+});
+
+test('guardrails report removed and changed operational settings across renames', () => {
+  const guardrails = (before, after) => {
+    const base = { type: 'Http', metadata: { operationMetadataId: 'm' } };
+    return notesOf(
+      'guardrail',
+      { Old: { ...base, ...before } },
+      { New: { ...base, ...after } },
+    ).map(({ path, name, setting, change }) => {
+      assert.deepEqual([path, name], ['/actions/New', 'New']);
+      return [setting, change];
+    });
+  };
+  const runtime = (key, value) => ({ runtimeConfiguration: { [key]: value } });
+  for (const [setting, before, after] of [
+    [
+      'secureData',
+      runtime('secureData', { properties: ['inputs', 'outputs'] }),
+      runtime('secureData', { properties: ['inputs'] }),
+    ],
+    [
+      'paginationPolicy',
+      runtime('paginationPolicy', { minimumItemCount: 5000 }),
+      runtime('paginationPolicy', { minimumItemCount: 100 }),
+    ],
+    ['concurrency', runtime('concurrency', { runs: 1 }), runtime('concurrency', { runs: 2 })],
+    [
+      'retryPolicy',
+      { inputs: { retryPolicy: { type: 'fixed' } } },
+      { inputs: { retryPolicy: { type: 'none' } } },
+    ],
+    [
+      'retryPolicy',
+      runtime('retryPolicy', { type: 'fixed' }),
+      runtime('retryPolicy', { type: 'none' }),
+    ],
+    ['timeout', { limit: { timeout: 'PT1H' } }, { limit: { timeout: 'PT2H' } }],
+    ['timeout', { timeout: 'PT1H' }, { timeout: 'PT2H' }],
+    ['trackedProperties', { trackedProperties: { id: 1 } }, { trackedProperties: { id: 2 } }],
+  ]) {
+    assert.deepEqual(guardrails(before, after), [[setting, 'changed']]);
+    assert.deepEqual(guardrails(before, {}), [[setting, 'removed']]);
+    assert.deepEqual(guardrails(before, before), []);
+    assert.deepEqual(guardrails({}, after), [], 'adding a setting is an ordinary edit');
+  }
+  assert.deepEqual(
+    guardrails(
+      runtime('secureData', { properties: ['outputs', 'inputs'] }),
+      runtime('secureData', { properties: ['inputs', 'outputs', 'inputs'] }),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    guardrails({ limit: { timeout: 'PT1H' }, timeout: 'PT1H' }, { timeout: 'PT1H' }),
+    [['timeout', 'changed']],
+  );
+  assert.deepEqual(guardrails({ timeout: 'PT1H' }, { limit: { timeout: 'PT2H' } }), [
+    ['timeout', 'changed'],
+  ]);
+});
+
+test('guardrails follow renamed references and same-type triggers', () => {
+  const tracked = (name) => compose(1, { trackedProperties: { id: `@outputs('${name}')` } });
+  assert.deepEqual(
+    notesOf(
+      'guardrail',
+      { '010_A': compose('a'), Use: tracked('010_A') },
+      { '020_A': compose('a'), Use: tracked('020_A') },
+    ),
+    [],
+  );
+  assert.equal(
+    notesOf(
+      'guardrail',
+      { '010_A': compose('a'), B: compose('b'), Use: tracked('010_A') },
+      { '020_A': compose('a'), B: compose('b'), Use: tracked('B') },
+    ).length,
+    1,
+  );
+  const trigger = (type, runs) => ({
+    Start: { type, runtimeConfiguration: { concurrency: { runs } } },
+    Broken: null,
+  });
+  const before = flow({ triggers: trigger('Request', 1) });
+  assert.deepEqual(contextOf(before, flow({ triggers: trigger('Request', 5) })).notes, [
+    {
+      kind: 'guardrail',
+      path: '/triggers/Start',
+      name: 'Start',
+      setting: 'concurrency',
+      change: 'changed',
+    },
+  ]);
+  assert.deepEqual(contextOf(before, flow({ triggers: trigger('Recurrence', 5) })).notes, []);
+});
+
+test('unchanged item() is reported when its Foreach binding changes', () => {
+  const loop = (foreach, actions, fields = {}) => ({
+    type: 'Foreach',
+    foreach,
+    actions,
+    ...fields,
+  });
+  const step = { type: 'Http', metadata: { operationMetadataId: 'm' }, inputs: "@item()?['Id']" };
+  const loops = (before, after) =>
+    notesOf('loopItem', before, after).map(({ name, loop }) => [name, loop]);
+  const original = { Each: loop("@variables('a')", { Use: step }) };
+  assert.deepEqual(loops(original, { Each: loop("@variables('b')", { Use: step }) }), [
+    ['Use', 'Each'],
+  ]);
+  assert.deepEqual(loops(original, { Each: loop("@variables('a')", {}), Use: step }), [
+    ['Use', null],
+  ]);
+  const shadowed = {
+    Each: loop("@variables('a')", { Inner: loop("@variables('a')", { Use: step }) }),
+  };
+  assert.deepEqual(loops(original, shadowed), [['Use', 'Inner']]);
+  assert.deepEqual(loops(shadowed, original), [['Use', 'Each']]);
+  assert.deepEqual(loops(original, { '002_Each': loop("@variables('a')", { Use: step }) }), []);
+  assert.deepEqual(
+    loops(original, {
+      Each: loop("@variables('b')", { Use: { ...step, inputs: "@item()?['Name']" } }),
+    }),
+    [],
+  );
+  const nested = (outer) => ({
+    Outer: loop(outer, { Inner: loop("@item()?['rows']", { Use: step }) }),
+  });
+  assert.deepEqual(loops(nested("@variables('a')"), nested("@variables('b')")), [
+    ['Inner', 'Outer'],
+  ]);
+});
+
+test('an untouched loop reports item() only when its list reference is rebound', () => {
+  const get = (type, id) => ({ type, inputs: 'rows', metadata: { operationMetadataId: id } });
+  const each = {
+    Each: { type: 'Foreach', foreach: "@body('Get')", actions: { Use: compose('@item()') } },
+  };
+  const loops = (before, after) =>
+    notesOf('loopItem', { ...before, ...each }, { ...after, ...each }).map(({ name }) => name);
+  assert.deepEqual(
+    loops({ Get: get('Http', 'a') }, { Get: get('OpenApiConnection', 'a') }),
+    [],
+    'an in-place type change keeps the list',
+  );
+  assert.deepEqual(
+    loops({ Get: get('Http', 'a') }, { Get: get('Http', 'b'), Get_2: get('Http', 'a') }),
+    ['Use'],
+    'the old name now belongs to another step',
+  );
+  assert.deepEqual(loops({}, { Get: get('Http', 'a') }), ['Use'], 'the name was unbound before');
+});
+
+test('item() that data operations bind to their own rows is not a loop reference', () => {
+  for (const [type, own] of [
+    ['Select', 'select'],
+    ['Query', 'where'],
+    ['Table', 'columns'],
+  ]) {
+    const each = (foreach, key) => ({
+      Each: {
+        type: 'Foreach',
+        foreach,
+        actions: { Use: { type, inputs: { [key]: ['@item()'] } } },
+      },
+    });
+    const count = (key) => notesOf('loopItem', each('@a', key), each('@b', key)).length;
+    assert.equal(count(own), 0, type);
+    assert.equal(count('from'), 1, type);
+  }
+});
+
+const write = (name = 'Total') => ({ type: 'SetVariable', inputs: { name, value: 1 } });
+const parallel = (repetitions) => ({ runtimeConfiguration: { concurrency: { repetitions } } });
+const each = (actions, fields = {}) => ({ type: 'Foreach', foreach: '@x', actions, ...fields });
+const overlaps = (before, after) =>
+  notesOf('variableOverlap', before, after).map(({ path, variable, mode }) => [
+    path,
+    variable,
+    mode,
+  ]);
+
+test('a newly parallel outermost Foreach reports the variables it writes', () => {
+  const writes = { Check: { type: 'If', actions: { Set: write() } }, Again: write('TOTAL') };
+  const loop = (fields) => ({ Each: each(writes, fields) });
+  const self = [['/actions/Each', 'Total', { kind: 'self', name: 'Each', repetitions: 20 }]];
+  assert.deepEqual(overlaps(loop(), loop(parallel(20))), self);
+  assert.deepEqual(overlaps(loop(parallel(1)), loop(parallel(20))), self);
+  for (const [before, after] of [
+    [loop(parallel(1)), loop()],
+    [loop(parallel(5)), loop(parallel(20))],
+    [loop(), loop({ ...parallel(20), operationOptions: 'Sequential' })],
+    [loop(), { Outer: each({ Each: each(writes, parallel(20)) }) }],
+    [loop(), { Each: each({ Set: write("@parameters('x')") }, parallel(20)) }],
+  ])
+    assert.deepEqual(overlaps(before, after), []);
+  assert.deepEqual(
+    overlaps(loop(parallel(20)), {
+      Other: { ...each({ Set: write() }, parallel(20)), foreach: '@y' },
+    }),
+    [],
+    'the same overlap under an unrelated name and list is not new',
+  );
+});
+
+test('loops on parallel branches that write one variable are grouped in one note', () => {
+  const loop = (value, fields = {}) => ({ ...each({ Set: write() }, fields), foreach: value });
+  const until = { type: 'Until', expression: '@true', actions: { Add: write('total') } };
+  const sequential = { A: loop('@a'), B: loop('@b', runAfter('A', 'Succeeded')) };
+  assert.deepEqual(overlaps(sequential, { A: loop('@a'), B: loop('@b'), C: until }), [
+    ['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'B', 'C'] }],
+  ]);
+  assert.deepEqual(
+    overlaps(
+      {},
+      { Scope: { type: 'Scope', actions: { Outer: each({ Inner: loop('@a') }) } }, B: until },
+    ),
+    [['/actions/Scope/actions/Outer', 'Total', { kind: 'branches', loops: ['Outer', 'B'] }]],
+  );
+  const start = compose(1);
+  const branch = (name, status) => compose(name, runAfter(name, status));
+  for (const after of [
+    sequential,
+    {
+      A: loop('@a'),
+      Mid: compose(1, runAfter('A', 'Succeeded')),
+      B: loop('@b', runAfter('Mid', 'Succeeded')),
+    },
+    { If: { type: 'If', actions: { A: loop('@a') }, else: { actions: { B: loop('@b') } } } },
+    {
+      Switch: {
+        type: 'Switch',
+        cases: { One: { actions: { A: loop('@a') } } },
+        default: { actions: { B: loop('@b') } },
+      },
+    },
+    {
+      Start: start,
+      A: loop('@a', runAfter('Start', 'Succeeded')),
+      B: loop('@b', runAfter('Start', 'Failed', 'TimedOut')),
+    },
+    {
+      Try: start,
+      Notify: branch('Try', 'Succeeded'),
+      LoopA: loop('@a', runAfter('Notify', 'Succeeded', 'Failed', 'TimedOut')),
+      LoopB: loop('@b', runAfter('Try', 'Failed')),
+    },
+    {
+      Start: start,
+      Ok: branch('Start', 'Succeeded'),
+      Ng: branch('Start', 'Failed'),
+      A: loop('@a', runAfter('Ok', 'Succeeded')),
+      B: loop('@b', runAfter('Ng', 'Succeeded')),
+    },
+  ])
+    assert.deepEqual(overlaps({}, after), [], JSON.stringify(after));
+  assert.equal(
+    overlaps(
+      {},
+      {
+        Start: start,
+        A: loop('@a', runAfter('Start', 'Succeeded')),
+        B: loop('@b', runAfter('Start', 'Succeeded', 'Failed')),
+      },
+    ).length,
+    1,
+  );
+  assert.deepEqual(
+    overlaps({ A: loop('@a'), B: loop('@b') }, { A: loop('@a'), B: loop('@b'), C: until }),
+    [],
+  );
+});
+
+test('a long chain of sequential loops writing one variable is reviewed quickly', () => {
+  const chain = Object.fromEntries(
+    Array.from({ length: 200 }, (_, index) => [
+      `Loop${index}`,
+      each({ Set: write() }, index ? runAfter(`Loop${index - 1}`, 'Succeeded') : {}),
+    ]),
+  );
+  const [before, after] = [{}, chain].map((actions) =>
+    analyzeDefinition(JSON.stringify(flow({ actions }))),
+  );
+  const started = performance.now();
+  const { notes } = reviewPatchContext(before, after);
+  const elapsed = performance.now() - started;
+  assert.deepEqual(notes, []);
+  assert.ok(elapsed < 1000, `took ${elapsed} ms`);
+});
+
+test('runAfter notes compare status sets across a renamed prerequisite', () => {
+  const steps = (prefix, ...statuses) => ({
+    [`${prefix}/Get`]: compose('source'),
+    Use: compose('use', runAfter(`${prefix}/Get`, ...statuses)),
+  });
+  const notes = (before, after) => notesOf('runAfter', before, after);
+  assert.deepEqual(
+    notes(steps('010', 'Succeeded', 'TimedOut'), steps('020', 'succeeded', 'Failed', 'Skipped')),
+    [
+      {
+        kind: 'runAfter',
+        path: '/actions/Use/runAfter/020~1Get',
+        name: 'Use',
+        prerequisite: '020/Get',
+        added: ['Failed', 'Skipped'],
+        removed: ['TimedOut'],
+      },
+    ],
+  );
+  assert.deepEqual(notes(steps('010', 'Failed'), steps('020', 'FAILED')), []);
+  assert.deepEqual(notes(steps('010', 'Succeeded'), { ...steps('010'), Use: compose('use') }), []);
+});
+
+const codepoints = (before, after) => Object.fromEntries(actionContext(before, after).codepoints);
+const substitutions = [
+  ['A\u3000B', 'A B', 'U+3000 → U+0020'],
+  ['1\uFF5E2', '1~2', 'U+FF5E → U+007E'],
+  ['1\u301C2', '1~2', 'U+301C → U+007E'],
+  ['デ\u30FCタ', 'デ-タ', 'U+30FC → U+002D'],
+  ['น\u0E33', 'น\u0E4D\u0E32', 'U+0E33 → U+0E4D U+0E32'],
+  ['น\u0E4D\u0E32', 'น\u0E33', 'U+0E4D U+0E32 → U+0E33'],
+  ['A\u200BB', 'AB', '−U+200B'],
+  ['AB', 'A\u200BB', '+U+200B'],
+  ['A\u200BB', 'A B', 'U+200B → U+0020'],
+  ['A\u200BB', 'A\u3000B', 'U+200B → U+3000'],
+  ['A\u3000B\u30FC\u3000', 'A B- ', 'U+3000 → U+0020, U+30FC → U+002D'],
+];
+const unrelated = [
+  ['1\uFF5E2', '1\u301C2'],
+  ['A\u3000B', 'A C'],
+  ['ABC', 'ABD'],
+  ['Ａ', 'A'],
+];
+
+test('confusable codepoints are named in case values, comparison literals and property keys', () => {
+  const locations = [
+    [
+      (value) => ({ Pick: { type: 'Switch', expression: 1, cases: { One: { case: value } } } }),
+      () => ['/actions/Pick/cases/One/case'],
+    ],
+    [
+      (value) => ({
+        Check: { type: 'If', expression: { and: [{ equals: ["@body('X')", value] }] } },
+      }),
+      () => ['/actions/Check/expression/and'],
+    ],
+    [
+      (value) => ({ Wait: { type: 'Until', expression: `@equals(variables('v'), '${value}')` } }),
+      () => ['/actions/Wait/expression'],
+    ],
+    [
+      (value) => ({ Save: compose({ row: { [value]: 'same' } }) }),
+      (before, after) =>
+        [before, after].map((key) => `/actions/Save/inputs/row/${key.replaceAll('~', '~0')}`),
+    ],
+  ];
+  for (const [step, paths] of locations) {
+    for (const [before, after, label] of substitutions)
+      assert.deepEqual(
+        codepoints(step(before), step(after)),
+        Object.fromEntries(paths(before, after).map((path) => [path, label])),
+      );
+    for (const [before, after] of unrelated)
+      assert.deepEqual(codepoints(step(before), step(after)), {});
+  }
+});
+
+test('repeated confusable codepoints end the comparison without a label', () => {
+  const pick = (value) => ({
+    Pick: {
+      type: 'Switch',
+      expression: 1,
+      cases: Object.fromEntries(
+        Array.from({ length: 40 }, (_, index) => [`Case${index}`, { case: value }]),
+      ),
+    },
+  });
+  for (const length of [500, 1000]) {
+    const started = performance.now();
+    const found = codepoints(pick('\u200B'.repeat(length)), pick(`${' '.repeat(length)}x`));
+    const elapsed = performance.now() - started;
+    assert.deepEqual(found, {});
+    assert.ok(elapsed < 1000, `${length} characters took ${elapsed} ms`);
+  }
+});
+
+test('codepoint notes stay out of ordinary text and mixed edits', () => {
+  assert.deepEqual(codepoints({ A: compose('A\u3000B') }, { A: compose('A B') }), {});
+  assert.deepEqual(codepoints({ A: compose({ 'A\u3000B': 1 }) }, { A: compose({ 'A B': 2 }) }), {});
+  const check = (expression) => ({ Check: { type: 'If', expression } });
+  assert.deepEqual(
+    codepoints(
+      check("@equals(variables('A\u3000B'), 'x')"),
+      check("@equals(variables('A B'), 'x')"),
+    ),
+    {},
+  );
+  assert.deepEqual(
+    codepoints(check("@equals(body('X'), 'A\u3000B')"), check("@less(body('X'), 'A B')")),
+    {},
+  );
+});
+
+test('codepoint notes on renamed steps attach to their enclosing review row', () => {
+  const steps = (prefix, value) => ({
+    [`${prefix}_Get`]: compose('x'),
+    [`${prefix}_Check`]: {
+      type: 'If',
+      metadata: { operationMetadataId: 'm' },
+      expression: `@equals(outputs('${prefix}_Get'), '${value}')`,
+    },
+  });
+  assert.deepEqual(codepoints(steps('010', 'A\u3000B'), steps('020', 'A B')), {
+    '/actions/020_Check': 'U+3000 → U+0020',
+  });
+  const trigger = (value) =>
+    flow({
+      triggers: {
+        Start: { type: 'Request', conditions: [{ expression: `@equals(1, '${value}')` }] },
+      },
+    });
+  assert.deepEqual(
+    [...contextOf(trigger('A\u3000B'), trigger('A B')).codepoints],
+    [['/triggers/Start/conditions', 'U+3000 → U+0020']],
+  );
 });

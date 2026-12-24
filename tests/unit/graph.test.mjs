@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { analyzeDefinition } from '../../.cache/node/core/analysis.js';
+import { analyzeDefinition, pairActions } from '../../.cache/node/core/analysis.js';
 import {
   compareGraphs,
   graphFromAnalysis,
@@ -80,6 +80,16 @@ function definition() {
 }
 const graphOf = (value) =>
   graphFromAnalysis(analyzeDefinition(typeof value === 'string' ? value : JSON.stringify(value)));
+const comparePaired = (beforeValue, afterValue) => {
+  const [before, after] = [beforeValue, afterValue].map((value) =>
+    analyzeDefinition(JSON.stringify(value)),
+  );
+  return compareGraphs(
+    graphFromAnalysis(before),
+    graphFromAnalysis(after),
+    pairActions(before, after),
+  );
+};
 const prefix = '/actions/Scope/actions/Decide/actions';
 const nested = `${prefix}/Nested`;
 const compose = `${nested}/actions/Compose`;
@@ -158,11 +168,13 @@ test('comparison ignores JSON formatting, retains added and removed identities a
   changed.actions.Scope.actions.Decide.actions.Nested.actions.Compose.inputs = 'after';
   changed.actions.Renamed = changed.actions.Finish;
   delete changed.actions.Finish;
-  const diff = compareGraphs(before, graphOf(changed));
+  const diff = comparePaired(value, changed);
   assert.equal(diff.nodeChanges.get(compose), 'modified');
   assert.equal(diff.nodeChanges.get('/actions/Scope'), 'modified');
-  assert.equal(diff.nodeChanges.get('/actions/Finish'), 'removed');
-  assert.equal(diff.nodeChanges.get('/actions/Renamed'), 'added');
+  assert.equal(diff.nodeChanges.get('/actions/Finish'), 'renamed');
+  assert.equal(diff.nodeChanges.get('/actions/Renamed'), 'renamed');
+  assert.equal(diff.counterparts.get('/actions/Finish'), '/actions/Renamed');
+  assert.equal(diff.counterparts.get('/actions/Renamed'), '/actions/Finish');
   assert.equal(new Set(diff.union.nodes.map((node) => node.id)).size, diff.union.nodes.length);
   assert.ok(diff.union.nodes.some((node) => node.id === '/actions/Finish'));
   assert.ok(diff.union.nodes.some((node) => node.id === '/actions/Renamed'));
@@ -177,6 +189,75 @@ test('comparison ignores JSON formatting, retains added and removed identities a
   assert.equal(after.nodes.find((node) => node.id === '/actions/Scope').kind, 'action');
   assert.equal(after.nodes.find((node) => node.id === '/actions/Scope').type, 'Compose');
   assert.equal(replacement.nodeChanges.get('/actions/Scope'), 'modified');
+});
+
+test('pure renames carry their edges and branches while real additions and removals stay distinct', () => {
+  const flow = (prefix, extra) => ({
+    ...definition(),
+    actions: {
+      Start: { type: 'Compose', inputs: 'start' },
+      [`${prefix}_If`]: {
+        type: 'If',
+        expression: '@equals(1, 1)',
+        runAfter: { Start: ['Succeeded'] },
+        actions: { Yes: { type: 'Compose', inputs: 'yes' } },
+        else: { actions: {} },
+      },
+      [`${prefix}_Switch`]: {
+        type: 'Switch',
+        expression: 1,
+        runAfter: { [`${prefix}_If`]: ['Failed', 'Succeeded'] },
+        cases: { 'A/B': { case: 1, actions: {} } },
+        default: { actions: {} },
+      },
+      ...extra,
+    },
+  });
+  const before = flow('010', { Gone: { type: 'Compose', inputs: 'gone' } });
+  const after = flow('020', { Fresh: { type: 'Http', inputs: 'fresh' } });
+  const { nodeChanges, edgeChanges, counterparts, union, mode } = comparePaired(before, after);
+  for (const suffix of [
+    '_If',
+    '_If/actions',
+    '_If/actions/Yes',
+    '_If/else',
+    '_Switch',
+    '_Switch/cases/A~1B',
+    '_Switch/default',
+  ]) {
+    const [from, to] = [`/actions/010${suffix}`, `/actions/020${suffix}`];
+    assert.equal(counterparts.get(from), to);
+    assert.equal(counterparts.get(to), from);
+    assert.equal(nodeChanges.get(from), 'renamed');
+    assert.equal(nodeChanges.get(to), 'renamed');
+    assert.ok([from, to].every((id) => union.nodes.some((node) => node.id === id)));
+  }
+  assert.equal(nodeChanges.get('/actions/Gone'), 'removed');
+  assert.equal(nodeChanges.get('/actions/Fresh'), 'added');
+  assert.equal(nodeChanges.get('/actions/Start'), 'unchanged');
+  assert.equal(mode, 'structure');
+  for (const edge of union.edges) {
+    const renamed = counterparts.has(edge.source) || counterparts.has(edge.target);
+    const expected = renamed
+      ? 'renamed'
+      : edge.target === '/actions/Gone'
+        ? 'removed'
+        : edge.target === '/actions/Fresh'
+          ? 'added'
+          : 'unchanged';
+    assert.equal(edgeChanges.get(edge.id), expected, edge.id);
+  }
+  const rewired = flow('020');
+  rewired.actions['020_Switch'].runAfter['020_If'] = ['Succeeded'];
+  const partial = comparePaired(flow('010'), rewired);
+  assert.equal(partial.nodeChanges.get('/actions/020_If'), 'renamed');
+  assert.equal(partial.nodeChanges.get('/actions/020_Switch'), 'added');
+  const edge = partial.union.edges.find(({ target }) => target === '/actions/020_Switch');
+  assert.equal(partial.edgeChanges.get(edge.id), 'added');
+  const unpaired = compareGraphs(graphOf(before), graphOf(after));
+  assert.equal(unpaired.counterparts.size, 0);
+  assert.equal(unpaired.nodeChanges.get('/actions/010_If'), 'removed');
+  assert.equal(unpaired.nodeChanges.get('/actions/020_If'), 'added');
 });
 
 test('collapse identities follow visible projections and never resurrect hidden selections', () => {

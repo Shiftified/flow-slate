@@ -40,6 +40,7 @@ export const th = {
   'graph.added': 'เพิ่ม',
   'graph.removed': 'ลบ',
   'graph.modified': 'แก้ไข',
+  'graph.renamed': 'เปลี่ยนชื่อแล้ว',
   'graph.unchanged': 'ไม่เปลี่ยนแปลง',
   'graph.expand': 'ขยายกลุ่มที่เลือก',
   'graph.collapse': 'ยุบกลุ่มที่เลือก',

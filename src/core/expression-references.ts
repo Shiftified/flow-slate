@@ -79,3 +79,91 @@ export function expressionReferences(text: string, span: SourceSpan) {
   }
   return { references, uncertainVariables };
 }
+
+const ACTION_REFERENCE_FUNCTIONS = new Set([
+  'body',
+  'outputs',
+  'actions',
+  'actionbody',
+  'actionoutputs',
+  'result',
+  'items',
+  'iterationindexes',
+]);
+const TWO_ARG_ACTION_FUNCTIONS = new Set(['formdatavalue', 'formdatamultivalues', 'multipartbody']);
+export type ActionNameResolution =
+  | { kind: 'paired'; afterName: string }
+  | { kind: 'unpaired' }
+  | { kind: 'unbound' };
+
+const unquote = (literal: string) => literal.slice(1, -1).replaceAll("''", "'");
+
+export function scanExpressionString(value: string) {
+  const regions = expressionRanges(value);
+  const references: { name: string; argStart: number; argEnd: number }[] = [];
+  const comparisonLiterals: { value: string; rawStart: number; rawEnd: number }[] = [];
+  let uncertainActionReferences = regions.uncertain;
+  let hasItemCall = false;
+  for (const [start, end] of regions.ranges) {
+    for (let index = start; index < end; ) {
+      if (value[index] === "'") {
+        const quoted = quotedEnd(value, index);
+        if (quoted.closed)
+          comparisonLiterals.push({
+            value: unquote(value.slice(index, quoted.end)),
+            rawStart: index,
+            rawEnd: quoted.end,
+          });
+        else uncertainActionReferences = true;
+        index = quoted.end;
+        continue;
+      }
+      const token = /([a-z_][a-z0-9_]*)(\s*\(\s*)?/iy;
+      token.lastIndex = index;
+      const match = token.exec(value);
+      if (!match) {
+        index++;
+        continue;
+      }
+      const standalone = !/[.a-z0-9_]/i.test(value[index - 1] ?? '');
+      const functionName = (match[1] as string).toLowerCase();
+      index = token.lastIndex;
+      if (!standalone || !match[2]) continue;
+      if (functionName === 'item') hasItemCall ||= value[index] === ')';
+      const takesSecondArgument = TWO_ARG_ACTION_FUNCTIONS.has(functionName);
+      const isActionReference = takesSecondArgument || ACTION_REFERENCE_FUNCTIONS.has(functionName);
+      if (!isActionReference && functionName !== 'variables' && functionName !== 'parameters')
+        continue;
+      const quoted = value[index] === "'" ? quotedEnd(value, index) : null;
+      const argumentEnd = takesSecondArgument ? /^\s*,/ : /^\s*\)/;
+      if (quoted?.closed && argumentEnd.test(value.slice(quoted.end, end))) {
+        if (isActionReference)
+          references.push({
+            name: unquote(value.slice(index, quoted.end)),
+            argStart: index,
+            argEnd: quoted.end,
+          });
+        index = quoted.end;
+      } else if (isActionReference) uncertainActionReferences = true;
+    }
+  }
+  return { references, comparisonLiterals, uncertainActionReferences, hasItemCall };
+}
+
+export function mapExpressionActionReferences(
+  value: string,
+  resolveName: (name: string) => ActionNameResolution,
+): string | null {
+  const { references, uncertainActionReferences } = scanExpressionString(value);
+  if (uncertainActionReferences) return null;
+  let mapped = '';
+  let cursor = 0;
+  for (const { name, argStart, argEnd } of references) {
+    const target = resolveName(name);
+    if (target.kind === 'unpaired') return null;
+    if (target.kind === 'unbound') continue;
+    mapped += `${value.slice(cursor, argStart)}'${target.afterName.replaceAll("'", "''")}'`;
+    cursor = argEnd;
+  }
+  return mapped + value.slice(cursor);
+}

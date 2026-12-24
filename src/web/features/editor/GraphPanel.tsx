@@ -1,6 +1,7 @@
 import { Button } from '@fluentui/react-components';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { pairActions } from '../../../core/analysis.js';
 import {
   type ChangeKind,
   compareGraphs,
@@ -21,14 +22,22 @@ import { type GraphMode, GraphRenderer, type GraphSide, type Scene } from './gra
 
 const placements = { left: 'panelLeft', bottom: 'panelBottom', hidden: 'eyeOff' } as const;
 type Placement = keyof typeof placements;
+const changeIcons: Record<Exclude<ChangeKind, 'unchanged'>, ReactNode> = {
+  added: '+',
+  removed: '−',
+  modified: <Icon name="edit" />,
+  renamed: <Icon name="arrowRight" />,
+};
 const emptyChanges: ReadonlyMap<string, ChangeKind> = new Map();
 const emptySet: ReadonlySet<string> = new Set();
+const emptyCounterparts: ReadonlyMap<string, string> = new Map();
 type Proposal = {
   base: FlowGraph;
   graph: FlowGraph;
   hidden: Set<string>;
   eligible: Set<string>;
   collapsed: ReadonlySet<string>;
+  counterparts: ReadonlyMap<string, string>;
   key: string;
 };
 type Committed = { proposal: Proposal; mode: GraphMode; scenes: Scene[] };
@@ -93,9 +102,16 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
     () => (afterSnapshot ? graphFromAnalysis(afterSnapshot) : null),
     [afterSnapshot],
   );
+  const pairs = useMemo(
+    () =>
+      beforeSnapshot?.ok && afterSnapshot?.ok
+        ? pairActions(beforeSnapshot, afterSnapshot)
+        : undefined,
+    [beforeSnapshot, afterSnapshot],
+  );
   const comparison = useMemo(
-    () => (before && after ? compareGraphs(before, after) : null),
-    [before, after],
+    () => (before && after ? compareGraphs(before, after, pairs) : null),
+    [before, after, pairs],
   );
   const available = { before, after, compare: comparison };
   const mode: GraphMode =
@@ -115,6 +131,8 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
       base,
       ...projected,
       collapsed: state,
+      counterparts:
+        mode === 'compare' ? (comparison?.counterparts ?? emptyCounterparts) : emptyCounterparts,
       key: `${graphIdentity(base)}:${JSON.stringify([...projected.hidden].sort())}`,
     };
   }, [mode, before, after, comparison, collapsed]);
@@ -272,7 +290,11 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
         : side === scene.mode
           ? scene.proposal.graph
           : undefined;
-    return graph?.nodes.find((node) => node.id === selection.id);
+    const renamedId = scene.proposal.counterparts.get(selection.id);
+    return (
+      graph?.nodes.find((node) => node.id === selection.id) ??
+      graph?.nodes.find((node) => node.id === renamedId)
+    );
   };
   const jump = (side: GraphSide) => {
     const node = counterpart(side);
@@ -483,8 +505,7 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
             </div>
             {status !== 'unchanged' && (
               <div className={`graph-change graph-${status}`}>
-                {status === 'modified' ? <Icon name="edit" /> : status === 'added' ? '+' : '−'}{' '}
-                {t(`graph.${status}`)}
+                {changeIcons[status]} {t(`graph.${status}`)}
               </div>
             )}
             <div className="graph-properties">

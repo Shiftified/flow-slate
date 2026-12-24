@@ -40,6 +40,7 @@ export const ja = {
   'graph.added': '追加',
   'graph.removed': '削除',
   'graph.modified': '変更',
+  'graph.renamed': 'リネーム済み',
   'graph.unchanged': '変更なし',
   'graph.expand': '選択した範囲を展開',
   'graph.collapse': '選択した範囲を折りたたむ',

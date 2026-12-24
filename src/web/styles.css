@@ -1637,6 +1637,9 @@ a:focus-visible {
 .graph-modified {
   color: #0078d4;
 }
+.graph-renamed {
+  color: #475969;
+}
 @media (max-width: 900px) {
   .graph-workbench[data-placement="left"] {
     grid-template-columns: minmax(0, 1fr);

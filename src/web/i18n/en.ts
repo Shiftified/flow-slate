@@ -40,6 +40,7 @@ export const en = {
   'graph.added': 'Added',
   'graph.removed': 'Removed',
   'graph.modified': 'Modified',
+  'graph.renamed': 'Renamed',
   'graph.unchanged': 'Unchanged',
   'graph.expand': 'Expand selected group',
   'graph.collapse': 'Collapse selected group',
