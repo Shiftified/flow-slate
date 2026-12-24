@@ -1,5 +1,5 @@
 import { Button } from '@fluentui/react-components';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   PatchReviewChange,
@@ -142,15 +142,25 @@ export function ChangeList({
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
-  const matches = term
-    ? changes.filter(
-        ({ path, before, after }) =>
-          path.toLowerCase().includes(term) ||
-          JSON.stringify(before)?.toLowerCase().includes(term) ||
-          JSON.stringify(after)?.toLowerCase().includes(term),
-      )
+  const hasQuery = term.length > 0;
+  const searchable = useMemo(
+    () =>
+      hasQuery
+        ? changes.map((change) => ({
+            change,
+            texts: [change.path, JSON.stringify(change.before), JSON.stringify(change.after)].map(
+              (text) => text?.toLowerCase(),
+            ),
+          }))
+        : [],
+    [changes, hasQuery],
+  );
+  const matches = hasQuery
+    ? searchable
+        .filter(({ texts }) => texts.some((text) => text?.includes(term)))
+        .map(({ change }) => change)
     : changes;
-  const renames = term ? [] : (context?.renames ?? []);
+  const renames = hasQuery ? [] : (context?.renames ?? []);
   const foldedPaths = new Set(renames.flatMap((rename) => [rename.beforePath, rename.afterPath]));
   const rows = matches.filter((change) => !foldedPaths.has(change.path));
   return (

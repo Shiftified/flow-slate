@@ -228,6 +228,8 @@ const guardrails: { setting: GuardrailSetting; slots: string[][] }[] = [
 ];
 
 function settingAt(step: Step, slot: string[]) {
+  // Compose inputs are the author's data, not operation settings.
+  if (step.type === 'Compose' && slot[0] === 'inputs') return undefined;
   let value: unknown = step.value;
   for (const key of slot)
     value = isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
@@ -259,9 +261,14 @@ const isLoop = (action: ActionRecord) => action.type === 'Foreach' || action.typ
 
 function containmentOf({ actions }: Analysis) {
   const byPointer = new Map(actions.map((action) => [action.pointer, action]));
+  const known = new Map<string, ActionRecord[]>();
   const ancestors = (action: ActionRecord): ActionRecord[] => {
+    const cached = known.get(action.pointer);
+    if (cached) return cached;
     const parent = action.parent === null ? undefined : byPointer.get(action.parent);
-    return parent ? [parent, ...ancestors(parent)] : [];
+    const chain = parent ? [parent, ...ancestors(parent)] : [];
+    known.set(action.pointer, chain);
+    return chain;
   };
   return { byPointer, ancestors };
 }
@@ -303,13 +310,18 @@ function keepsItemCall(before: unknown, after: unknown, equivalent: Equivalent):
     );
   if (Array.isArray(before) && Array.isArray(after))
     return before.some((value, index) => keepsItemCall(value, after[index], equivalent));
-  return (
-    isRecord(before) &&
-    isRecord(after) &&
-    Object.keys(before).some(
-      (key) => Object.hasOwn(after, key) && keepsItemCall(before[key], after[key], equivalent),
-    )
-  );
+  if (!isRecord(before) || !isRecord(after)) return false;
+  const afterKeys = Object.keys(after);
+  return Object.keys(before).some((key) => {
+    const counterpart = Object.hasOwn(after, key)
+      ? key
+      : afterKeys.find((other) => !Object.hasOwn(before, other) && equivalent(key, other));
+    return (
+      counterpart !== undefined &&
+      (keepsItemCall(key, counterpart, equivalent) ||
+        keepsItemCall(before[key], after[counterpart], equivalent))
+    );
+  });
 }
 
 function reboundActionNames(before: Analysis, after: Analysis, pairs: ActionPairs) {
@@ -414,17 +426,39 @@ function selfParallelLoops(loops: ActionRecord[], { ancestors }: Containment) {
   });
 }
 
-type StatusRequirements = Map<string, Set<string>>;
-function branchParallelLoops(loops: ActionRecord[], { byPointer, ancestors }: Containment) {
-  const prerequisites = (step: ActionRecord) =>
-    Object.entries(isRecord(step.value.runAfter) ? step.value.runAfter : {}).flatMap(
-      ([name, statuses]) => {
-        const action = byPointer.get(siblingPointer(step, name));
-        return action && isStringArray(statuses)
-          ? [{ action, statuses: new Set(statuses.map((status) => status.toLowerCase())) }]
-          : [];
-      },
-    );
+const WDL_STATUSES = ['succeeded', 'failed', 'timedout', 'skipped'];
+const ALL_WDL_STATUSES: ReadonlySet<string> = new Set(WDL_STATUSES);
+const EXECUTED_STATUSES = ['succeeded', 'failed', 'timedout'];
+type Prerequisite = { action: ActionRecord; statuses: Set<string> };
+type StatusDomains = Map<string, Set<string>>;
+function narrow(domains: StatusDomains, pointer: string, allowed: Iterable<string>) {
+  const known = domains.get(pointer);
+  const permitted = new Set(allowed);
+  const next = known ? new Set([...known].filter((status) => permitted.has(status))) : permitted;
+  domains.set(pointer, next);
+  return { conflict: next.size === 0, changed: next.size !== known?.size };
+}
+
+function overlappingLoopPairs(
+  loops: ActionRecord[],
+  { byPointer, ancestors }: Containment,
+): [ActionRecord, ActionRecord][] {
+  if (loops.length < 2) return [];
+  const prerequisites = new Map<string, { rawCount: number; list: Prerequisite[] }>();
+  const stepPrerequisites = (step: ActionRecord) => {
+    const cached = prerequisites.get(step.pointer);
+    if (cached) return cached;
+    const entries = Object.entries(isRecord(step.value.runAfter) ? step.value.runAfter : {});
+    const list = entries.flatMap(([name, statuses]) => {
+      const action = byPointer.get(siblingPointer(step, name));
+      return action && isStringArray(statuses)
+        ? [{ action, statuses: new Set(statuses.map((status) => status.toLowerCase())) }]
+        : [];
+    });
+    const result = { rawCount: entries.length, list };
+    prerequisites.set(step.pointer, result);
+    return result;
+  };
   const reachable = new Map<string, Set<string>>();
   const reachableOf = (step: ActionRecord) => {
     const cached = reachable.get(step.pointer);
@@ -432,7 +466,7 @@ function branchParallelLoops(loops: ActionRecord[], { byPointer, ancestors }: Co
     const pointers = new Set<string>();
     const pending = [step];
     for (let current = pending.pop(); current; current = pending.pop())
-      for (const { action } of prerequisites(current))
+      for (const { action } of stepPrerequisites(current).list)
         if (!pointers.has(action.pointer)) {
           pointers.add(action.pointer);
           pending.push(action);
@@ -440,39 +474,68 @@ function branchParallelLoops(loops: ActionRecord[], { byPointer, ancestors }: Co
     reachable.set(step.pointer, pointers);
     return pointers;
   };
-  const cache = new Map<string, StatusRequirements>();
-  const requiredSiblingStatuses = (step: ActionRecord): StatusRequirements => {
-    const cached = cache.get(step.pointer);
-    if (cached) return cached;
-    const requirements: StatusRequirements = new Map();
-    cache.set(step.pointer, requirements);
-    const require = (pointer: string, statuses: Set<string>) => {
-      const known = requirements.get(pointer);
-      requirements.set(
-        pointer,
-        known ? new Set([...known].filter((status) => statuses.has(status))) : statuses,
-      );
-    };
-    for (const { action, statuses } of prerequisites(step)) {
-      require(action.pointer, statuses);
-      if (statuses.size > 0 && !statuses.has('skipped'))
-        for (const [pointer, inherited] of requiredSiblingStatuses(action))
-          require(pointer, inherited);
+  const propagateDomains = (domains: StatusDomains): boolean => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [pointer, statuses] of domains) {
+        if (statuses.size === 0) return true;
+        const step = byPointer.get(pointer);
+        if (!step) continue;
+        const { rawCount, list } = stepPrerequisites(step);
+        if (!statuses.has('skipped')) {
+          for (const { action, statuses: allowed } of list) {
+            const result = narrow(domains, action.pointer, allowed);
+            if (result.conflict) return true;
+            changed ||= result.changed;
+          }
+        } else if (statuses.size === 1 && rawCount > 0 && rawCount === list.length) {
+          // With several prerequisites, any one of them may have caused the skip.
+          const unsatisfied = list.filter(({ action, statuses: allowed }) =>
+            [...(domains.get(action.pointer) ?? ALL_WDL_STATUSES)].some(
+              (status) => !allowed.has(status),
+            ),
+          );
+          const [sole] = unsatisfied;
+          if (!sole) return true;
+          if (unsatisfied.length > 1) continue;
+          const complement = WDL_STATUSES.filter((status) => !sole.statuses.has(status));
+          const result = narrow(domains, sole.action.pointer, complement);
+          if (result.conflict) return true;
+          changed ||= result.changed;
+        }
+      }
     }
-    return requirements;
+    return false;
+  };
+  const runDomains = new Map<string, StatusDomains | null>();
+  const runDomainOf = (step: ActionRecord) => {
+    const cached = runDomains.get(step.pointer);
+    if (cached !== undefined) return cached;
+    const domains: StatusDomains = new Map([[step.pointer, new Set(EXECUTED_STATUSES)]]);
+    const result = propagateDomains(domains) ? null : domains;
+    runDomains.set(step.pointer, result);
+    return result;
   };
   const exclusive = (first: ActionRecord, second: ActionRecord) => {
-    const other = requiredSiblingStatuses(second);
-    return [...requiredSiblingStatuses(first)].some(([pointer, statuses]) => {
-      const required = other.get(pointer);
-      return required !== undefined && ![...statuses].some((status) => required.has(status));
-    });
+    const firstDomains = runDomainOf(first);
+    const secondDomains = runDomainOf(second);
+    if (!firstDomains || !secondDomains) return true;
+    const joint: StatusDomains = new Map(firstDomains);
+    for (const [pointer, statuses] of secondDomains)
+      if (narrow(joint, pointer, statuses).conflict) return true;
+    const skips = [...joint.values()].some(
+      (statuses) => statuses.size === 1 && statuses.has('skipped'),
+    );
+    return skips && propagateDomains(joint);
   };
   const hasEnclosingLoopAfterFork = (chain: ActionRecord[], fork: number) =>
     chain.slice(fork, -1).some(isLoop);
-  const overlapping = (left: ActionRecord, right: ActionRecord) => {
-    const leftChain = [...ancestors(left).reverse(), left];
-    const rightChain = [...ancestors(right).reverse(), right];
+  const chains = loops.map((loop) => ({
+    loop,
+    chain: [...ancestors(loop)].reverse().concat(loop),
+  }));
+  const overlapping = (leftChain: ActionRecord[], rightChain: ActionRecord[]) => {
     const fork = leftChain.findIndex((action, index) => action !== rightChain[index]);
     const first = leftChain[fork];
     const second = rightChain[fork];
@@ -487,7 +550,138 @@ function branchParallelLoops(loops: ActionRecord[], { byPointer, ancestors }: Co
       !exclusive(first, second)
     );
   };
-  return loops.filter((loop) => loops.some((other) => other !== loop && overlapping(loop, other)));
+  return chains.flatMap((left, index) =>
+    chains
+      .slice(index + 1)
+      .filter((right) => overlapping(left.chain, right.chain))
+      .map((right): [ActionRecord, ActionRecord] => [left.loop, right.loop]),
+  );
+}
+
+const MAX_ASSIGNMENT_STEPS = 512;
+function injectiveAssignments(from: string[], into: string[]): Map<string, string>[] | null {
+  if (from.length > into.length) return null;
+  const complete: Map<string, string>[] = [];
+  const assigned = new Map<string, string>();
+  const used = new Set<string>();
+  let steps = 0;
+  const assignFrom = (index: number): boolean => {
+    const source = from[index];
+    if (source === undefined) {
+      complete.push(new Map(assigned));
+      return true;
+    }
+    for (const target of into) {
+      if (used.has(target)) continue;
+      if (++steps > MAX_ASSIGNMENT_STEPS) return false;
+      assigned.set(source, target);
+      used.add(target);
+      const withinCap = assignFrom(index + 1);
+      used.delete(target);
+      if (!withinCap) return false;
+    }
+    return true;
+  };
+  return assignFrom(0) ? complete : null;
+}
+
+const MAX_EXACT_COVER_STEPS = 4096;
+const pairKey = (left: string, right: string) => `${left}\0${right}`;
+function newlyParallelLoops(
+  loops: ActionRecord[],
+  previousLoops: ActionRecord[],
+  pairs: ActionPairs,
+  previous: Containment,
+  next: Containment,
+) {
+  const afterPairs = overlappingLoopPairs(loops, next);
+  if (!afterPairs.length) return [];
+  const beforePairs = overlappingLoopPairs(previousLoops, previous);
+  const beforePairKeys = new Set(
+    beforePairs.flatMap(([left, right]) => [
+      pairKey(left.pointer, right.pointer),
+      pairKey(right.pointer, left.pointer),
+    ]),
+  );
+  const unpairedIn = (
+    overlaps: [ActionRecord, ActionRecord][],
+    paired: ReadonlyMap<string, ActionPair>,
+  ) =>
+    [...new Set(overlaps.flat().map((loop) => loop.pointer))].filter(
+      (pointer) => !paired.has(pointer),
+    );
+  const unpairedAfter = unpairedIn(afterPairs, pairs.byAfter);
+  const unpairedBefore = unpairedIn(beforePairs, pairs.byBefore);
+  const explainedBy = (indices: number[], assigned?: ReadonlyMap<string, string>) => {
+    const origin = ({ pointer }: ActionRecord) =>
+      pairs.byAfter.get(pointer)?.before.pointer ?? assigned?.get(pointer);
+    return indices.filter((index) => {
+      const [left, right] = (afterPairs[index] as [ActionRecord, ActionRecord]).map(origin);
+      return left !== undefined && right !== undefined && beforePairKeys.has(pairKey(left, right));
+    });
+  };
+  const indices = [...afterPairs.keys()];
+  const alwaysExplained = new Set(explainedBy(indices));
+  const undecided = indices.filter((index) =>
+    afterPairs[index]?.some((loop) => !pairs.byAfter.has(loop.pointer)),
+  );
+  const undecidedNeighbors = new Map<string, string[]>();
+  const addNeighbor = (source: string, other: string) => {
+    const neighbors = undecidedNeighbors.get(source);
+    if (neighbors) neighbors.push(other);
+    else undecidedNeighbors.set(source, [other]);
+  };
+  for (const index of undecided) {
+    const [left, right] = afterPairs[index] as [ActionRecord, ActionRecord];
+    addNeighbor(left.pointer, right.pointer);
+    addNeighbor(right.pointer, left.pointer);
+  }
+  const coversAllUndecided = () => {
+    if (!undecided.length || unpairedAfter.length > unpairedBefore.length) return false;
+    const assigned = new Map<string, string>();
+    const used = new Set<string>();
+    let steps = 0;
+    const assign = (index: number): boolean => {
+      const source = unpairedAfter[index];
+      if (source === undefined) return true;
+      for (const target of unpairedBefore) {
+        if (used.has(target)) continue;
+        if (++steps > MAX_EXACT_COVER_STEPS) return false;
+        const fits = (undecidedNeighbors.get(source) ?? []).every((other) => {
+          const origin = pairs.byAfter.get(other)?.before.pointer ?? assigned.get(other);
+          return origin === undefined || beforePairKeys.has(pairKey(target, origin));
+        });
+        if (!fits) continue;
+        assigned.set(source, target);
+        used.add(target);
+        if (assign(index + 1)) return true;
+        assigned.delete(source);
+        used.delete(target);
+      }
+      return false;
+    };
+    return assign(0);
+  };
+  let bestCount = 0;
+  let bestExplained: number[] = [];
+  if (coversAllUndecided()) bestExplained = undecided;
+  else
+    for (const assigned of injectiveAssignments(unpairedAfter, unpairedBefore) ?? []) {
+      const explained = new Set(explainedBy(undecided, assigned));
+      if (explained.size > bestCount) {
+        bestCount = explained.size;
+        bestExplained = [...explained];
+      } else if (explained.size === bestCount)
+        bestExplained = bestExplained.filter((index) => explained.has(index));
+    }
+  for (const index of bestExplained) alwaysExplained.add(index);
+  const involved = new Set(
+    afterPairs
+      .filter((_, index) => !alwaysExplained.has(index))
+      .flat()
+      .map((loop) => loop.pointer),
+  );
+  return loops.filter((loop) => involved.has(loop.pointer));
 }
 
 function variableOverlapNotes(
@@ -501,12 +695,14 @@ function variableOverlapNotes(
   const previousWrites = loopVariableWrites(before, previous);
   for (const [variable, { display, loops }] of loopVariableWrites(after, next)) {
     const previousLoops = previousWrites.get(variable)?.loops ?? [];
-    const knownSelf = selfParallelLoops(previousLoops, previous).map(({ loop }) => loop.pointer);
+    const knownSelf = new Set(
+      selfParallelLoops(previousLoops, previous).map(({ loop }) => loop.pointer),
+    );
     for (const { loop, repetitions } of selfParallelLoops(loops, next)) {
       const origin = pairs.byAfter.get(loop.pointer)?.before.pointer;
       const known = origin
-        ? knownSelf.includes(origin)
-        : knownSelf.some((pointer) => !pairs.byBefore.has(pointer));
+        ? knownSelf.has(origin)
+        : [...knownSelf].some((pointer) => !pairs.byBefore.has(pointer));
       if (known) continue;
       notes.push({
         kind: 'variableOverlap',
@@ -515,9 +711,9 @@ function variableOverlapNotes(
         mode: { kind: 'self', name: loop.name, repetitions },
       });
     }
-    const parallel = branchParallelLoops(loops, next);
+    const parallel = newlyParallelLoops(loops, previousLoops, pairs, previous, next);
     const [first] = parallel;
-    if (first && !branchParallelLoops(previousLoops, previous).length)
+    if (first)
       notes.push({
         kind: 'variableOverlap',
         path: first.pointer,
@@ -590,12 +786,34 @@ const confusables = confusablePairs
   .map(([from, to]) => ({ from, to, label: substitutionLabel(from, to) }));
 const CONFUSABLE_TEXT_LIMIT = 512;
 const CONFUSABLE_STATE_LIMIT = 4096;
+const HAS_CONFUSABLE = new RegExp(
+  `[${[...new Set(confusablePairs.flat().flatMap((text) => [...text]))].filter((char) => char > '\u007f').join('')}]`,
+);
+const confusableInvariantKey = (text: string) =>
+  text
+    .replaceAll(/[\u200B\u3000 ]/g, '')
+    .replaceAll(/[\uFF5E\u301C]/g, '~')
+    .replaceAll('\u30FC', '-')
+    .replaceAll('\u0E4D\u0E32', '\u0E33');
+
+function groupByInvariantKey(keys: string[]) {
+  const groups = new Map<string, string[]>();
+  for (const key of keys) {
+    const invariantKey = confusableInvariantKey(key);
+    const group = groups.get(invariantKey);
+    if (group) group.push(key);
+    else groups.set(invariantKey, [key]);
+  }
+  return groups;
+}
 
 function confusableSubstitutions(before: string, after: string): string[] | null {
   if (
     before === after ||
     before.length > CONFUSABLE_TEXT_LIMIT ||
-    after.length > CONFUSABLE_TEXT_LIMIT
+    after.length > CONFUSABLE_TEXT_LIMIT ||
+    (!HAS_CONFUSABLE.test(before) && !HAS_CONFUSABLE.test(after)) ||
+    confusableInvariantKey(before) !== confusableInvariantKey(after)
   )
     return null;
   type State = { left: number; right: number; label: string | null; previous: State | null };
@@ -729,12 +947,19 @@ function reviewCodepoints(
       }
     const removed = Object.keys(left).filter((key) => !Object.hasOwn(right, key));
     const added = Object.keys(right).filter((key) => !Object.hasOwn(left, key));
+    const removedByInvariantKey = groupByInvariantKey(removed);
+    const addedByInvariantKey = groupByInvariantKey(added);
     for (const key of removed) {
-      const [match, ambiguous] = added.filter((other) => confusableSubstitutions(key, other));
+      const invariantKey = confusableInvariantKey(key);
+      const [match, ambiguous] = (addedByInvariantKey.get(invariantKey) ?? []).filter((other) =>
+        confusableSubstitutions(key, other),
+      );
       if (
         match === undefined ||
         ambiguous !== undefined ||
-        removed.some((other) => other !== key && confusableSubstitutions(other, match)) ||
+        removedByInvariantKey
+          .get(invariantKey)
+          ?.some((other) => other !== key && confusableSubstitutions(other, match)) ||
         !equivalent(left[key], right[match])
       )
         continue;
@@ -744,7 +969,7 @@ function reviewCodepoints(
     }
   }
   compareKeys(before.definition, after.definition, '', '');
-  for (const { before: left, after: right } of actions)
+  for (const { before: left, after: right } of [...triggers, ...actions])
     compareKeys(left.value, right.value, left.pointer, right.pointer);
 
   return new Map([...found].map(([path, labels]) => [path, [...labels].join(', ')]));

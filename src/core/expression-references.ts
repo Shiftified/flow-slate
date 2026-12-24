@@ -91,6 +91,16 @@ const ACTION_REFERENCE_FUNCTIONS = new Set([
   'iterationindexes',
 ]);
 const TWO_ARG_ACTION_FUNCTIONS = new Set(['formdatavalue', 'formdatamultivalues', 'multipartbody']);
+const COMPARISON_FUNCTIONS = new Set([
+  'equals',
+  'less',
+  'lessorequals',
+  'greater',
+  'greaterorequals',
+  'contains',
+  'startswith',
+  'endswith',
+]);
 export type ActionNameResolution =
   | { kind: 'paired'; afterName: string }
   | { kind: 'unpaired' }
@@ -105,17 +115,28 @@ export function scanExpressionString(value: string) {
   let uncertainActionReferences = regions.uncertain;
   let hasItemCall = false;
   for (const [start, end] of regions.ranges) {
+    const enclosing: ('comparison' | 'other')[] = [];
     for (let index = start; index < end; ) {
       if (value[index] === "'") {
         const quoted = quotedEnd(value, index);
-        if (quoted.closed)
+        if (!quoted.closed) uncertainActionReferences = true;
+        else if (enclosing.at(-1) === 'comparison')
           comparisonLiterals.push({
             value: unquote(value.slice(index, quoted.end)),
             rawStart: index,
             rawEnd: quoted.end,
           });
-        else uncertainActionReferences = true;
         index = quoted.end;
+        continue;
+      }
+      if (value[index] === '(' || value[index] === '[') {
+        enclosing.push('other');
+        index++;
+        continue;
+      }
+      if (value[index] === ')' || value[index] === ']') {
+        enclosing.pop();
+        index++;
         continue;
       }
       const token = /([a-z_][a-z0-9_]*)(\s*\(\s*)?/iy;
@@ -128,7 +149,10 @@ export function scanExpressionString(value: string) {
       const standalone = !/[.a-z0-9_]/i.test(value[index - 1] ?? '');
       const functionName = (match[1] as string).toLowerCase();
       index = token.lastIndex;
-      if (!standalone || !match[2]) continue;
+      if (!match[2]) continue;
+      const isComparison = standalone && COMPARISON_FUNCTIONS.has(functionName);
+      enclosing.push(isComparison ? 'comparison' : 'other');
+      if (!standalone) continue;
       if (functionName === 'item') hasItemCall ||= value[index] === ')';
       const takesSecondArgument = TWO_ARG_ACTION_FUNCTIONS.has(functionName);
       const isActionReference = takesSecondArgument || ACTION_REFERENCE_FUNCTIONS.has(functionName);

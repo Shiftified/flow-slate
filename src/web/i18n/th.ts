@@ -273,14 +273,14 @@ export const th = {
   'editor.reviewConnection': 'การอ้างอิงการเชื่อมต่อ',
   'editor.reviewBinding': 'การเชื่อมต่อของ {{name}}',
   'editor.reviewRenamedGroup': 'เปลี่ยนชื่อแล้ว ({{count}})',
-  'editor.reviewNoteGuardrailRemoved': 'ลบการตั้งค่า {{setting}} ของ {{name}}',
-  'editor.reviewNoteGuardrailChanged': 'เปลี่ยนการตั้งค่า {{setting}} ของ {{name}}',
+  'editor.reviewNoteGuardrailRemoved': 'การตั้งค่า {{setting}} ของ {{name}} ถูกลบ',
+  'editor.reviewNoteGuardrailChanged': 'การตั้งค่า {{setting}} ของ {{name}} ถูกเปลี่ยนแปลง',
   'editor.reviewNoteLoopItemChanged': 'Foreach ({{loop}}) ที่ item() ใน {{name}} อ้างอิงมีการเปลี่ยนแปลง',
-  'editor.reviewNoteLoopItemUnbound': 'item() ใน {{name}} ย้ายออกนอก Foreach',
+  'editor.reviewNoteLoopItemUnbound': 'item() ใน {{name}} ถูกย้ายออกนอก Foreach',
   'editor.reviewNoteVariableOverlapSelf':
-    '{{name}} ทำงานแบบขนาน (repetitions: {{repetitions}}) และเขียนตัวแปร {{variable}}',
+    '{{name}} ทำงานแบบขนาน (repetitions: {{repetitions}}) และเขียนลงตัวแปร {{variable}}',
   'editor.reviewNoteVariableOverlapBranches':
-    'ลูปที่ทำงานขนานกัน ({{loops}}) เขียนตัวแปร {{variable}} เดียวกัน',
+    'ลูปที่ทำงานขนานกัน ({{loops}}) เขียนลงตัวแปร {{variable}} เดียวกัน',
   'editor.reviewNoteRunAfterChanged':
     'สถานะ runAfter ของ {{name}} → {{prerequisite}} เปลี่ยนแปลง ({{changes}})',
   'editor.reviewCodepoints': 'รหัสอักขระ: {{codes}}',

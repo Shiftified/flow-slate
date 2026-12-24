@@ -22,6 +22,15 @@ import { type GraphMode, GraphRenderer, type GraphSide, type Scene } from './gra
 
 const placements = { left: 'panelLeft', bottom: 'panelBottom', hidden: 'eyeOff' } as const;
 type Placement = keyof typeof placements;
+
+function mayHaveRenamedActions(before: FlowGraph, after: FlowGraph) {
+  const beforeIds = new Set(before.nodes.map((node) => node.id));
+  const afterIds = new Set(after.nodes.map((node) => node.id));
+  return (
+    before.nodes.some((node) => node.kind !== 'branch' && !afterIds.has(node.id)) &&
+    after.nodes.some((node) => node.kind !== 'branch' && !beforeIds.has(node.id))
+  );
+}
 const changeIcons: Record<Exclude<ChangeKind, 'unchanged'>, ReactNode> = {
   added: '+',
   removed: '−',
@@ -104,10 +113,14 @@ function GraphPanel({ controller, reveal, active }: GraphProps & { active: boole
   );
   const pairs = useMemo(
     () =>
-      beforeSnapshot?.ok && afterSnapshot?.ok
+      before &&
+      after &&
+      beforeSnapshot?.ok &&
+      afterSnapshot?.ok &&
+      mayHaveRenamedActions(before, after)
         ? pairActions(beforeSnapshot, afterSnapshot)
         : undefined,
-    [beforeSnapshot, afterSnapshot],
+    [before, after, beforeSnapshot, afterSnapshot],
   );
   const comparison = useMemo(
     () => (before && after ? compareGraphs(before, after, pairs) : null),

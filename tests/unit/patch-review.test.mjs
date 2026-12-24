@@ -335,6 +335,19 @@ test('guardrails report removed and changed operational settings across renames'
   ]);
 });
 
+test('a Compose payload is not a retry policy, but its real settings are guarded', () => {
+  const settings = (inputs, before, after) =>
+    notesOf('guardrail', { Data: compose(inputs, before) }, { Data: compose({}, after) }).map(
+      ({ setting, change }) => [setting, change],
+    );
+  assert.deepEqual(settings({ retryPolicy: 'payload' }), []);
+  assert.deepEqual(settings({}, { trackedProperties: { id: 1 } }), [
+    ['trackedProperties', 'removed'],
+  ]);
+  const secure = { runtimeConfiguration: { secureData: { properties: ['inputs'] } } };
+  assert.deepEqual(settings({}, secure), [['secureData', 'removed']]);
+});
+
 test('guardrails follow renamed references and same-type triggers', () => {
   const tracked = (name) => compose(1, { trackedProperties: { id: `@outputs('${name}')` } });
   assert.deepEqual(
@@ -405,6 +418,10 @@ test('unchanged item() is reported when its Foreach binding changes', () => {
   assert.deepEqual(loops(nested("@variables('a')"), nested("@variables('b')")), [
     ['Inner', 'Outer'],
   ]);
+  const keyed = (foreach) => ({
+    Each: loop(foreach, { Use: compose({ '@{item()}': 1 }) }),
+  });
+  assert.deepEqual(loops(keyed("@variables('a')"), keyed("@variables('b')")), [['Use', 'Each']]);
 });
 
 test('an untouched loop reports item() only when its list reference is rebound', () => {
@@ -541,9 +558,94 @@ test('loops on parallel branches that write one variable are grouped in one note
     ).length,
     1,
   );
+  const handled = (...statuses) => ({
+    Try: start,
+    Catch: branch('Try', 'Failed'),
+    A: loop('@a', runAfter('Try', ...statuses)),
+    B: loop('@b', runAfter('Catch', 'Skipped')),
+  });
+  assert.deepEqual(overlaps({}, handled('Failed')), [], 'Catch is skipped only without a failure');
+  assert.deepEqual(overlaps({}, handled('Succeeded', 'Failed')), [
+    ['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'B'] }],
+  ]);
+  const both = { A: loop('@a'), B: loop('@b') };
+  assert.deepEqual(overlaps(both, { ...both, C: until }), [
+    ['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'B', 'C'] }],
+  ]);
+  assert.deepEqual(overlaps(both, { ...both, Extra: compose(1) }), []);
   assert.deepEqual(
-    overlaps({ A: loop('@a'), B: loop('@b') }, { A: loop('@a'), B: loop('@b'), C: until }),
+    overlaps({ A: loop('@a'), OldB: loop('@b') }, { A: loop('@a'), NewB: until }),
     [],
+    'a rewritten loop keeps the overlap it already had',
+  );
+  assert.deepEqual(
+    overlaps(
+      { ...both, C: loop('@c', runAfter('A', 'Succeeded')) },
+      { A: loop('@a'), Y: loop('@y'), Z: loop('@z') },
+    ),
+    [['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'Y', 'Z'] }]],
+    'two rewritten loops cannot both stand for the one that overlapped',
+  );
+  const failedThenSucceeded = { runAfter: { P: ['Failed'], Q: ['Succeeded'] } };
+  const joined = (fields) => ({
+    P: start,
+    Q: start,
+    Catch: compose('c', failedThenSucceeded),
+    A: loop('@a', fields),
+    B: loop('@b', runAfter('Catch', 'Skipped')),
+  });
+  assert.deepEqual(overlaps({}, joined(failedThenSucceeded)), [], 'A running forces Catch to run');
+  assert.deepEqual(overlaps({}, joined(runAfter('P', 'Failed'))), [
+    ['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'B'] }],
+  ]);
+  assert.deepEqual(
+    overlaps(
+      {},
+      {
+        Try: start,
+        Catch: compose('c', runAfter('Try', 'Succeeded', 'Failed', 'Skipped', 'TimedOut')),
+        A: loop('@a'),
+        B: loop('@b', runAfter('Catch', 'Skipped')),
+      },
+    ),
+    [],
+    'a step that follows every status is never skipped',
+  );
+  assert.deepEqual(
+    overlaps(
+      {},
+      {
+        P: start,
+        Q: start,
+        Catch: compose('c', failedThenSucceeded),
+        D: branch('Q', 'Succeeded'),
+        A: loop('@a', runAfter('P', 'Failed')),
+        B: loop('@b', { runAfter: { D: ['Succeeded'], Catch: ['Skipped'] } }),
+      },
+    ),
+    [],
+    'both loops together satisfy every prerequisite of the skipped step',
+  );
+});
+
+test('rewritten parallel loops keep their overlap unless a new one appears', () => {
+  const loop = (value, fields = {}) => ({ ...each({ Set: write() }, fields), foreach: value });
+  const group = (prefix, size) =>
+    Object.fromEntries(
+      Array.from({ length: size }, (_, index) => [`${prefix}${index}`, loop(`@${prefix}${index}`)]),
+    );
+  for (const size of [6, 8]) assert.deepEqual(overlaps(group('X', size), group('Y', size)), []);
+  const ordered = { ...group('X', 6), X1: loop('@X1', runAfter('X0', 'Succeeded')) };
+  assert.deepEqual(overlaps(ordered, group('Y', 6)), [
+    ['/actions/Y0', 'Total', { kind: 'branches', loops: Object.keys(group('Y', 6)) }],
+  ]);
+  assert.deepEqual(
+    overlaps(
+      { A: loop('@a'), B: loop('@b', runAfter('A', 'Succeeded')), Old: loop('@old') },
+      { A: loop('@a'), B: loop('@b'), New: loop('@new') },
+    ),
+    [['/actions/A', 'Total', { kind: 'branches', loops: ['A', 'B'] }]],
+    'a rewritten loop does not hide a new overlap between kept loops',
   );
 });
 
@@ -675,6 +777,49 @@ test('codepoint notes stay out of ordinary text and mixed edits', () => {
     codepoints(check("@equals(body('X'), 'A\u3000B')"), check("@less(body('X'), 'A B')")),
     {},
   );
+  for (const [before, after] of [
+    [
+      "@equals(formatDateTime(utcNow(), 'yyyy MM'), '2026 12')",
+      "@equals(formatDateTime(utcNow(), 'yyyy\u3000MM'), '2026 12')",
+    ],
+    ["@equals(body('X')?['a b'], 'ok')", "@equals(body('X')?['a\u3000b'], 'ok')"],
+  ])
+    assert.deepEqual(codepoints(check(before), check(after)), {}, before);
+});
+
+test('many changed keys sharing a prefix are compared quickly', () => {
+  const save = (suffix) => ({
+    Save: compose(
+      Object.fromEntries(
+        Array.from({ length: 200 }, (_, index) => [`${'column'.repeat(40)}${index}${suffix}`, 1]),
+      ),
+    ),
+  });
+  const [before, after] = ['a', 'b'].map((suffix) =>
+    analyzeDefinition(JSON.stringify(flow({ actions: save(suffix) }))),
+  );
+  const started = performance.now();
+  const found = reviewPatchContext(before, after).codepoints;
+  const elapsed = performance.now() - started;
+  assert.deepEqual(Object.fromEntries(found), {});
+  assert.ok(elapsed < 1000, `took ${elapsed} ms`);
+});
+
+test('confusable property keys are named inside a paired trigger', () => {
+  const trigger = (key) =>
+    flow({
+      triggers: {
+        Start: {
+          type: 'Request',
+          inputs: { schema: { properties: { [key]: { type: 'string' } } } },
+        },
+      },
+    });
+  const path = '/triggers/Start/inputs/schema/properties';
+  assert.deepEqual(Object.fromEntries(contextOf(trigger('a b'), trigger('a\u3000b')).codepoints), {
+    [`${path}/a b`]: 'U+0020 → U+3000',
+    [`${path}/a\u3000b`]: 'U+0020 → U+3000',
+  });
 });
 
 test('codepoint notes on renamed steps attach to their enclosing review row', () => {
