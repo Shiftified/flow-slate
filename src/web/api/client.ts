@@ -8,7 +8,7 @@ import {
   proposalSchema,
   sessionSchema,
   successSchema,
-  triggerSummarySchema,
+  triggerSummariesSchema,
 } from '../../contracts/browsing.js';
 import {
   backupContentSchema,
@@ -138,13 +138,11 @@ export const api = {
     request(environmentRoute(ROUTES.metadata, id, account), metadataSchema, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
     }),
-  triggerSummary: (
-    row: { account: string; environmentId: string; flowId: string },
-    signal?: AbortSignal,
-  ) =>
-    request(`${ROUTES.triggerSummary}?${new URLSearchParams(row)}`, triggerSummarySchema, {
-      signal: signal ?? null,
-    }),
+  triggerSummaries: (account: string, environmentId: string, flowIds: readonly string[]) => {
+    const query = new URLSearchParams({ account, environmentId });
+    for (const flowId of flowIds) query.append('flowId', flowId);
+    return request(`${ROUTES.triggerSummaries}?${query}`, triggerSummariesSchema);
+  },
   donorActions: (
     target: { account: string; environmentId: string; flowId: string },
     signal?: AbortSignal,

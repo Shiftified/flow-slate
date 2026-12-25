@@ -176,8 +176,10 @@ async function fixture(
         flowReads += 1;
         body = { flows: currentFlows, quarantined: 0 };
         break;
-      case '/api/flows/trigger-summary':
-        body = { triggers: [] };
+      case '/api/flows/trigger-summaries':
+        body = {
+          summaries: url.searchParams.getAll('flowId').map((flowId) => ({ flowId, triggers: [] })),
+        };
         break;
       case '/api/flows/donor-actions': {
         const requestedFlowId = url.searchParams.get('flowId') ?? '';

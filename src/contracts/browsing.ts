@@ -93,7 +93,19 @@ const triggerFactSchema = z
     operationId: z.string().optional(),
   })
   .strict();
-export const triggerSummarySchema = z.object({ triggers: z.array(triggerFactSchema) }).strict();
+export const triggerSummariesSchema = z
+  .object({
+    summaries: z.array(
+      z
+        .object({
+          flowId: z.string().min(1),
+          /** Null when this flow could not be read. The rest of the batch is still valid. */
+          triggers: z.array(triggerFactSchema).nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
 export const metadataSchema = z
   .object({
     available: z.boolean(),
@@ -124,3 +136,4 @@ export type Environment = z.infer<typeof environmentSchema>;
 export type Flow = z.infer<typeof flowSchema>;
 export type FlowMetadata = z.infer<typeof metadataSchema>;
 export type TriggerFact = z.infer<typeof triggerFactSchema>;
+export type TriggerSummaries = z.infer<typeof triggerSummariesSchema>;

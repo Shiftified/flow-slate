@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { uploadResultSchema } from '../../.cache/node/contracts/editor.js';
-import { ROUTES } from '../../.cache/node/contracts/protocol.js';
+import { HTTP_LIMITS, ROUTES } from '../../.cache/node/contracts/protocol.js';
 import { applicationRoutes } from '../../.cache/node/server/application.js';
 import { createSession } from '../../.cache/node/server/auth/session.js';
 import { AppError } from '../../.cache/node/server/errors.js';
@@ -686,7 +686,7 @@ test('real local HTTP load and upload routes preserve the write transaction and 
   }
 });
 
-test('real local HTTP trigger summary reads both Dataverse and Flow RP flows and exposes trigger facts', async (t) => {
+test('real local HTTP trigger summaries read Dataverse and Flow RP flows together and keep going past an unreadable one', async (t) => {
   const f = fixture();
   f.oldClient.properties.definition = {
     ...definition,
@@ -735,50 +735,113 @@ test('real local HTTP trigger summary reads both Dataverse and Flow RP flows and
     await new Promise((resolve) => server.close(resolve));
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const summary = (values = {}) => {
-    const query = new URLSearchParams({
-      account: owner,
-      environmentId: tenant,
-      flowId: id,
-      ...values,
-    });
-    return fetch(`${origin}${ROUTES.triggerSummary}?${query}`);
+  const summaries = (flowIds, account = owner) => {
+    const query = new URLSearchParams({ account, environmentId: tenant });
+    for (const flowId of flowIds) query.append('flowId', flowId);
+    return fetch(`${origin}${ROUTES.triggerSummaries}?${query}`);
   };
-  const response = await summary();
+  // Dataverse answers this one with another flow's row, so it cannot be trusted.
+  const unreadable = '33333333-3333-3333-3333-333333333333';
+  const response = await summaries([unreadable, id, `flowrp~${id}`]);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    triggers: [
-      { kind: 'recurrence' },
-      { kind: 'powerApps' },
-      { kind: 'connectorWebhook', connector: 'shared_sharepointonline', operationId: 'OnNewItem' },
-      { kind: 'unknown' },
-    ],
-  });
-  const flowRpResponse = await summary({ flowId: `flowrp~${id}` });
-  assert.equal(flowRpResponse.status, 200);
-  assert.deepEqual(await flowRpResponse.json(), {
-    triggers: [
+    summaries: [
+      { flowId: unreadable, triggers: null },
       {
-        kind: 'connectorWebhook',
-        connector: 'shared_microsoftforms',
-        operationId: 'CreateFormWebhook',
+        flowId: id,
+        triggers: [
+          { kind: 'recurrence' },
+          { kind: 'powerApps' },
+          {
+            kind: 'connectorWebhook',
+            connector: 'shared_sharepointonline',
+            operationId: 'OnNewItem',
+          },
+          { kind: 'unknown' },
+        ],
+      },
+      {
+        flowId: `flowrp~${id}`,
+        triggers: [
+          {
+            kind: 'connectorWebhook',
+            connector: 'shared_microsoftforms',
+            operationId: 'CreateFormWebhook',
+          },
+        ],
       },
     ],
   });
-  assert.equal((await summary({ flowId: 'flowrp~bad-id' })).status, 400);
-  assert.equal((await summary({ account: `${tenant}:other@example.test` })).status, 409);
-  assert.equal(f.reads.length, 2);
-  const upstream = new URL(f.reads[0]);
-  assert.equal(upstream.origin, 'https://company.crm.dynamics.com');
-  assert.equal(upstream.pathname, `/api/data/v9.2/workflows(${id})`);
-  const flowRpUpstream = new URL(f.reads[1]);
-  assert.equal(flowRpUpstream.hostname, 'api.flow.microsoft.com');
-  assert.equal(
-    flowRpUpstream.pathname,
-    `/providers/Microsoft.ProcessSimple/environments/${tenant}/flows/${id}`,
+  assert.equal((await summaries([id, 'flowrp~bad-id'])).status, 400);
+  assert.equal((await summaries([])).status, 400);
+  assert.equal((await summaries(Array(HTTP_LIMITS.triggerSummaryFlows + 1).fill(id))).status, 400);
+  assert.equal((await summaries([id], `${tenant}:other@example.test`)).status, 409);
+  assert.deepEqual(
+    f.reads.map((read) => new URL(read)).map((read) => `${read.origin}${read.pathname}`),
+    [
+      `https://company.crm.dynamics.com/api/data/v9.2/workflows(${unreadable})`,
+      `https://company.crm.dynamics.com/api/data/v9.2/workflows(${id})`,
+      `https://api.flow.microsoft.com/providers/Microsoft.ProcessSimple/environments/${tenant}/flows/${id}`,
+    ],
   );
   assert.equal(f.writes.length, 0);
   assert.equal(f.backups.length, 0);
+});
+
+test('a full trigger summary batch costs one session, reads a few flows at once and fails whole on a session error', async () => {
+  const flowIds = Array.from(
+    { length: HTTP_LIMITS.triggerSummaryFlows },
+    (_, index) => `44444444-4444-4444-4444-${String(index).padStart(12, '0')}`,
+  );
+  const commands = [];
+  let reads = 0;
+  let reading = 0;
+  let peak = 0;
+  let refused = '';
+  const session = createSession({
+    tenantId: tenant,
+    save: async () => {},
+    run: async (args) => {
+      commands.push(args[1]);
+      return args[1] === 'get-access-token'
+        ? {
+            accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
+          }
+        : { tenantId: tenant, user: { name: 'person@example.test' } };
+    },
+  });
+  const service = createDocuments({
+    session,
+    inventory: { environment: () => ({ url: 'https://company.crm.dynamics.com' }) },
+    reader: createReader(async (url) => {
+      reads += 1;
+      reading += 1;
+      peak = Math.max(peak, reading);
+      await new Promise((resolve) => setImmediate(resolve));
+      reading -= 1;
+      const workflowid = /\((.+)\)/.exec(url)[1];
+      if (workflowid === refused) return new Response(null, { status: 401 });
+      return Response.json({
+        workflowid,
+        clientdata: JSON.stringify({ properties: { definition: scheduled } }),
+        category: 5,
+        type: 1,
+        '@odata.etag': 'W/"1"',
+      });
+    }),
+    backup: async () => {},
+  });
+  const target = { account: owner, environmentId: tenant, flowIds };
+  assert.deepEqual(await service.triggerSummaries(target), {
+    summaries: flowIds.map((flowId) => ({ flowId, triggers: [{ kind: 'recurrence' }] })),
+  });
+  assert.deepEqual(commands, ['show', 'get-access-token', 'show']);
+  assert.ok(peak > 1 && peak <= 4, `${peak} reads at once`);
+
+  reads = 0;
+  refused = flowIds[1];
+  await assert.rejects(service.triggerSummaries(target), { code: 'AUTH_REQUIRED' });
+  assert.ok(reads < flowIds.length, `${reads} reads after the session was refused`);
 });
 
 test('real local HTTP backup routes list matching backups newest-first, reject cross-flow or traversal reads, and never mutate held sessions', async (t) => {

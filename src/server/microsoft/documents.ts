@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { guidSchema } from '../../contracts/browsing.js';
+import { guidSchema, type TriggerSummaries } from '../../contracts/browsing.js';
 import {
   type BackupEntry,
   backupIdSchema,
@@ -12,7 +12,7 @@ import {
   type UploadResult,
   writeCapability,
 } from '../../contracts/editor.js';
-import { HTTP_LIMITS } from '../../contracts/protocol.js';
+import { HTTP_LIMITS, type TransportError } from '../../contracts/protocol.js';
 import {
   type BackupTarget,
   compareReadBackDefinition,
@@ -57,6 +57,16 @@ const rowSchema = z.object({
 });
 const MAX_IDLE_HELD = 32;
 const BACKUP_HEAD_BYTES = 1024;
+// Microsoft throttles per user, and the inventory reads run at the same time.
+const SUMMARY_READS = 3;
+// Bounds how long a hung environment can hold the browser's batch slot.
+const SUMMARY_BATCH_MS = 30_000;
+/** These failures belong to one flow. Any other failure belongs to the account or session. */
+const UNREADABLE_FLOW: ReadonlySet<TransportError> = new Set([
+  'MICROSOFT_UNAVAILABLE',
+  'INVENTORY_INVALID',
+  'DOCUMENT_INVALID',
+]);
 type Remote = Pick<FlowDocument, 'state' | 'modifiedOn'> & {
   connectionReferences: NonNullable<FlowDocument['connectionReferences']>;
   name: string;
@@ -125,11 +135,12 @@ export function createDocuments({
     }
   }
   const endpoint = (origin: string, id: string) => `${origin}/api/data/v9.2/workflows(${id})`;
-  async function readRow(origin: string, id: string, context: AuthContext) {
+  async function readRow(origin: string, id: string, context: AuthContext, signal?: AbortSignal) {
     const raw = await reader.json(
       `${endpoint(origin, id)}?$select=workflowid,name,clientdata,category,type,componentstate,statecode,modifiedon`,
       context,
       origin,
+      signal,
     );
     const parsed = rowSchema.safeParse(raw);
     if (!parsed.success)
@@ -176,7 +187,61 @@ export function createDocuments({
       text: JSON.stringify(definition, null, 2),
     };
   }
-  async function readSingleDefinition({
+  async function readFlowDefinition(
+    context: AuthContext,
+    environmentId: string,
+    flowId: string,
+    signal?: AbortSignal,
+  ): Promise<FlowDefinition> {
+    const environment = inventory.environment(environmentId, context.owner);
+    if (flowId.startsWith('flowrp~')) {
+      const id = guidSchema.parse(flowId.slice(7));
+      const rpEnvironmentId =
+        inventory.flowRpEnvironmentId?.(environmentId, context.owner) ?? environmentId;
+      return (await readFlowRp(reader, context, rpEnvironmentId, id, signal)).definition;
+    }
+    const id = guidSchema.parse(flowId);
+    return (await readRow(environment.url, id, context, signal)).definition;
+  }
+  async function triggerSummaries({
+    account,
+    environmentId,
+    flowIds,
+  }: {
+    account: string;
+    environmentId: string;
+    flowIds: readonly string[];
+  }): Promise<TriggerSummaries> {
+    return session.withSession(async (context) => {
+      if (context.owner !== account) throw new AppError('SESSION_CHANGED', 409);
+      const signal = AbortSignal.timeout(SUMMARY_BATCH_MS);
+      const summaries = flowIds.map((flowId): TriggerSummaries['summaries'][number] => ({
+        flowId,
+        triggers: null,
+      }));
+      const queue = [...summaries];
+      async function drain() {
+        for (let summary = queue.shift(); summary; summary = queue.shift()) {
+          try {
+            const definition = await readFlowDefinition(
+              context,
+              environmentId,
+              summary.flowId,
+              signal,
+            );
+            summary.triggers = summarizeTriggers(definition);
+          } catch (error) {
+            if (error instanceof AppError && UNREADABLE_FLOW.has(error.code)) continue;
+            queue.length = 0;
+            throw error;
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: SUMMARY_READS }, drain));
+      return { summaries };
+    });
+  }
+  async function donorActions({
     account,
     environmentId,
     flowId,
@@ -184,31 +249,13 @@ export function createDocuments({
     account: string;
     environmentId: string;
     flowId: string;
-  }): Promise<FlowDefinition> {
+  }) {
     return session.withSession(async (context) => {
       if (context.owner !== account) throw new AppError('SESSION_CHANGED', 409);
-      const environment = inventory.environment(environmentId, context.owner);
-      if (flowId.startsWith('flowrp~')) {
-        const id = guidSchema.parse(flowId.slice(7));
-        const rpEnvironmentId =
-          inventory.flowRpEnvironmentId?.(environmentId, context.owner) ?? environmentId;
-        const { definition } = await readFlowRp(reader, context, rpEnvironmentId, id);
-        return definition;
-      }
-      const id = guidSchema.parse(flowId);
-      const { definition } = await readRow(environment.url, id, context);
-      return definition;
+      return {
+        actions: extractDonorActions(await readFlowDefinition(context, environmentId, flowId)),
+      };
     });
-  }
-  async function triggerSummary(target: {
-    account: string;
-    environmentId: string;
-    flowId: string;
-  }) {
-    return { triggers: summarizeTriggers(await readSingleDefinition(target)) };
-  }
-  async function donorActions(target: { account: string; environmentId: string; flowId: string }) {
-    return { actions: extractDonorActions(await readSingleDefinition(target)) };
   }
   function backupTarget(
     account: string,
@@ -764,7 +811,7 @@ export function createDocuments({
     }, true);
   return {
     load,
-    triggerSummary,
+    triggerSummaries,
     donorActions,
     listBackups,
     readBackup,
