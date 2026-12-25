@@ -176,8 +176,10 @@ async function fixture(
         flowReads += 1;
         body = { flows: currentFlows, quarantined: 0 };
         break;
-      case '/api/flows/trigger-summary':
-        body = { triggers: [] };
+      case '/api/flows/trigger-summaries':
+        body = {
+          summaries: url.searchParams.getAll('flowId').map((flowId) => ({ flowId, triggers: [] })),
+        };
         break;
       case '/api/flows/donor-actions': {
         const requestedFlowId = url.searchParams.get('flowId') ?? '';
@@ -785,6 +787,36 @@ test('formatting-only edits are protected from discard without enabling an uploa
   expect(f.writes).toEqual([]);
 });
 
+test('a pasted or bookmarked FlowSlate link asks before leaving unsaved edits', async ({
+  page,
+}) => {
+  await fixture(page);
+  await edit(page, JSON.stringify({ ...initial, actions: {} }));
+  const flowUrl = page.url();
+  const dialog = page.locator('dialog.leave-dialog');
+  const paste = () =>
+    page.evaluate((path) => {
+      window.location.hash = path;
+    }, `#/environments/${tenant}`);
+  await paste();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button').first().click();
+  await expect(dialog).toBeHidden();
+  expect(page.url()).toBe(flowUrl);
+  expect(JSON.parse(await exported(page)).actions).toEqual({});
+
+  await paste();
+  await dialog.getByRole('button').last().click();
+  await expect(page).toHaveURL(new RegExp(`#/environments/${tenant}$`));
+  await page.goBack();
+  await expect(page).toHaveURL(flowUrl);
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await edit(page, JSON.stringify({ ...initial, actions: {} }));
+  await page.goForward();
+  await expect(dialog).toBeVisible();
+});
+
 test('dirty navigation can be canceled and unknown upload is reconciled without retry', async ({
   page,
 }) => {
@@ -941,8 +973,13 @@ test('a local-only provider flow can reconcile a pending upload without retrying
   await expect(readBack).toHaveCount(0);
   await expect(upload).toHaveCount(0);
   expect(f.reconciliations).toEqual([
-    { account: `${tenant}:person@example.test`, sessionId: id },
-    { account: `${tenant}:person@example.test`, sessionId: id, acknowledgeUnchanged: true },
+    { account: `${tenant}:person@example.test`, sessionId: id, text: pendingText },
+    {
+      account: `${tenant}:person@example.test`,
+      sessionId: id,
+      text: pendingText,
+      acknowledgeUnchanged: true,
+    },
   ]);
   expect(f.writes).toHaveLength(0);
   expect(await exported(page)).toBe(pendingText);
@@ -2397,6 +2434,48 @@ test('large diagram fits the canvas, searches beyond a collapsed group and remem
   expect(f.external).toEqual([]);
 });
 
+test('reopening the diagram after a large removal still shows the flow', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const chain = (count: number, note: string) =>
+    JSON.stringify({
+      ...initial,
+      actions: Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [
+          `Item_${i}`,
+          {
+            type: 'Compose',
+            inputs: note,
+            runAfter: i ? { [`Item_${i - 1}`]: ['Succeeded'] } : {},
+          },
+        ]),
+      ),
+    });
+  await fixture(page, 'writable', false, chain(40, 'before'));
+  await edit(page, chain(40, 'after'));
+  const open = page.getByRole('button', { name: 'フロー図', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'フロー図', exact: true });
+  const visible = async () => {
+    const [scene] = await observeGraphs(page);
+    const bounds = await page.locator('.graph-canvas:visible').first().boundingBox();
+    if (!scene || !bounds) return null;
+    const shown = scene.nodes.filter(
+      ({ box }) =>
+        box.y2 * scene.zoom + scene.pan.y > 0 && box.y1 * scene.zoom + scene.pan.y < bounds.height,
+    ).length;
+    return { total: scene.nodes.length, shown: shown > 0 };
+  };
+  await open.click();
+  await dialog.getByRole('radio', { name: '変更後', exact: true }).check();
+  await dialog.getByRole('combobox').click();
+  await dialog.getByRole('combobox').fill('Item_39');
+  await page.getByRole('option').filter({ hasText: 'Item_39' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await edit(page, chain(12, 'after'));
+  await open.click();
+  await expect.poll(visible).toEqual({ total: 12, shown: true });
+});
+
 test('fitting a parallel flow keeps the bottom-right actions clear of the viewport controls', async ({
   page,
 }) => {
@@ -3424,6 +3503,34 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
   expect(f.external).toEqual([]);
 });
 
+test('closing the import dialog abandons an import that is still reloading the live flow', async ({
+  page,
+}) => {
+  let release: (() => void) | undefined;
+  let opened = false;
+  await fixture(page, 'writable', false, text, {
+    beforeDocument: async () => {
+      if (opened) await new Promise<void>((resolve) => (release = resolve));
+      opened = true;
+    },
+  });
+  await page.getByRole('button', { name: 'ローカルから読み込む…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'ローカルから読み込む' });
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'old.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...initial, actions: {} })),
+  });
+  await expect.poll(() => release !== undefined).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  const reloaded = page.waitForResponse('**/api/document');
+  release?.();
+  await reloaded;
+  await expect(page.getByRole('button', { name: 'JSONを保存', exact: true })).toBeEnabled();
+  expect(await exported(page)).toBe(text);
+});
+
 test('editing the request exits rebase without accepting the live base for a normal patch', async ({
   page,
 }) => {
@@ -3584,6 +3691,13 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   page,
 }) => {
   test.setTimeout(90_000);
+  // A visible tooltip takes the first Escape for itself.
+  const closeGraph = () =>
+    expect(async () => {
+      const dialog = page.locator('.graph-dialog');
+      if (await dialog.isVisible()) await dialog.press('Escape');
+      await expect(dialog).toBeHidden({ timeout: 500 });
+    }).toPass();
   await page.setViewportSize({ width: 1280, height: 800 });
 
   const scopedFlow = {
@@ -3741,7 +3855,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
     .locator('.graph-inspector')
     .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true });
   await expect(inspectorLockButton).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   await expect(page.locator('.graph-dialog')).toBeHidden();
 
   const requestBox = step(page, 1).getByRole('textbox', {
@@ -3829,7 +3943,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
       .locator('.graph-inspector')
       .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   await expect(scopeBanner).toBeVisible();
 
   const inScopeReply = JSON.stringify({
@@ -3967,8 +4081,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   const bottomWidth = await graphReachability.evaluate((el) => el.getBoundingClientRect().width);
   expect(bottomWidth).toBeGreaterThanOrEqual(260);
   await page.getByRole('button', { name: '詳細を左に表示', exact: true }).click();
-  await page.locator('.graph-dialog').press('Escape');
-  await expect(page.locator('.graph-dialog')).toBeHidden();
+  await closeGraph();
 
   const visibleTexts = () =>
     page.evaluate(() => {
@@ -3992,7 +4105,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   await expect(graphReachability).toContainText('จบการทำงาน');
   await expect(graphReachability).toContainText('การประมวลผลภายใน Flow');
   expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'รายการแอ็กชัน', exact: true }).click();
@@ -4017,7 +4130,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   await expect(graphReachability).toContainText('Termination');
   await expect(graphReachability).toContainText('In-flow processing');
   expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Action outline', exact: true }).click();
@@ -4310,6 +4423,8 @@ test('donor action picker pre-checks connections, preserves compose draft across
 
   const partialDonorsCard = step(page, 1).locator('.handoff-donors');
   await expect(partialDonorsCard).toBeVisible();
+  // The flow list is cached by now. A closed picker must not render it.
+  await expect(page.locator('.donor-picker-item')).toHaveCount(0);
   await expect(partialDonorsCard).not.toContainText('stale_in_def_teams');
   await expect(partialDonorsCard.locator('.handoff-donor-missing')).toHaveCount(1);
   await expect(partialDonorsCard.locator('.handoff-donor-missing')).toContainText(

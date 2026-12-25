@@ -11,7 +11,7 @@ import {
   reconcileSchema,
   uploadSchema,
 } from '../contracts/editor.js';
-import { ROUTES } from '../contracts/protocol.js';
+import { HTTP_LIMITS, ROUTES } from '../contracts/protocol.js';
 import { createCli } from './auth/azure-cli.js';
 import { createSession } from './auth/session.js';
 import { loadTenant, saveTenant } from './auth/settings.js';
@@ -54,11 +54,16 @@ export function applicationRoutes(
     if (!value) throw new AppError('SESSION_CHANGED', 409);
     return value;
   };
-  const parseFlowId = (url: URL) => {
-    const rawFlowId = url.searchParams.get('flowId') ?? '';
-    return rawFlowId.startsWith('flowrp~')
-      ? `flowrp~${guidSchema.parse(rawFlowId.slice(7))}`
-      : guidSchema.parse(rawFlowId);
+  const parseFlowId = (value: string) =>
+    value.startsWith('flowrp~')
+      ? `flowrp~${guidSchema.parse(value.slice(7))}`
+      : guidSchema.parse(value);
+  const flowId = (url: URL) => parseFlowId(url.searchParams.get('flowId') ?? '');
+  const flowIds = (url: URL) => {
+    const values = url.searchParams.getAll('flowId');
+    if (!values.length || values.length > HTTP_LIMITS.triggerSummaryFlows)
+      throw new AppError('REQUEST_INVALID');
+    return values.map(parseFlowId);
   };
   return {
     ...(documents
@@ -70,13 +75,13 @@ export function applicationRoutes(
               return documents.load(value.account, value.environmentId, value.flowId);
             },
           },
-          [ROUTES.triggerSummary]: {
+          [ROUTES.triggerSummaries]: {
             method: 'GET' as const,
             handle: (_: unknown, url: URL) =>
-              documents.triggerSummary({
+              documents.triggerSummaries({
                 account: expectedAccount(url),
                 environmentId: environmentId(url),
-                flowId: parseFlowId(url),
+                flowIds: flowIds(url),
               }),
           },
           [ROUTES.donorActions]: {
@@ -85,7 +90,7 @@ export function applicationRoutes(
               documents.donorActions({
                 account: expectedAccount(url),
                 environmentId: environmentId(url),
-                flowId: parseFlowId(url),
+                flowId: flowId(url),
               }),
           },
           [ROUTES.backups]: {
@@ -94,7 +99,7 @@ export function applicationRoutes(
               documents.listBackups({
                 account: expectedAccount(url),
                 environmentId: environmentId(url),
-                flowId: parseFlowId(url),
+                flowId: flowId(url),
               }),
           },
           [ROUTES.backup]: {
@@ -103,7 +108,7 @@ export function applicationRoutes(
               documents.readBackup({
                 account: expectedAccount(url),
                 environmentId: environmentId(url),
-                flowId: parseFlowId(url),
+                flowId: flowId(url),
                 backupId: backupIdSchema.parse(url.searchParams.get('backupId') ?? ''),
               }),
           },
@@ -121,6 +126,7 @@ export function applicationRoutes(
               return documents.reconcile(
                 value.account,
                 value.sessionId,
+                value.text,
                 value.acknowledgeUnchanged,
               );
             },

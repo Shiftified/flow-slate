@@ -37,7 +37,8 @@ export function AccountBoundary({ children }: { children: (account: Account) => 
   const busy = pending !== null;
   const pendingText = pending && t(pending.signIn ? 'account.signInPending' : 'account.pending');
   const active = useRef(false);
-  const [failure, setFailure] = useState<unknown>(null);
+  // An action's error stays only until the session is read successfully again.
+  const [failure, setFailure] = useState<{ error: unknown; seen: number } | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [email, setEmail] = useState('');
 
@@ -50,14 +51,15 @@ export function AccountBoundary({ children }: { children: (account: Account) => 
     await queryClient.cancelQueries();
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
     if (leave) navigate('/', { replace: true });
-    let failed = false;
+    let failed: { error: unknown } | null = null;
     try {
       await action();
     } catch (error) {
-      failed = true;
-      setFailure(error);
+      failed = { error };
     } finally {
       await queryClient.invalidateQueries({ queryKey: ['session'] });
+      const seen = queryClient.getQueryState(['session'])?.dataUpdatedAt ?? 0;
+      setFailure(failed && { ...failed, seen });
       active.current = false;
       setPending(null);
       if (signIn && !failed) {
@@ -91,7 +93,7 @@ export function AccountBoundary({ children }: { children: (account: Account) => 
     shell.account(stopped || pending?.leave ? null : (session.data?.account ?? null));
     return () => shell.account(null);
   }, [shell.account, session.data?.account, stopped, pending?.leave]);
-  const error = failure ?? session.error;
+  const error = failure && session.dataUpdatedAt <= failure.seen ? failure.error : session.error;
   if (stopped)
     return (
       <main className="app-stopped">

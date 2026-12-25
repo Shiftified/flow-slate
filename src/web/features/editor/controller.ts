@@ -57,7 +57,7 @@ type Dependencies = {
   open: (url: string) => void;
   download: (filename: string, text: string) => void;
   upload: (id: string, text: string) => Promise<UploadResult>;
-  reconcile: (id: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
+  reconcile: (id: string, text: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
   reloadLive?: () => Promise<FlowDocument>;
 };
 type Explanation = Pick<PatchEnvelope, 'summary' | 'messageMarkdown'>;
@@ -117,7 +117,7 @@ export class EditorController {
   private versionAnchored = new Map<number, boolean>();
   private lastAltVersion: number;
   private activeRebase = false;
-  private lockedScope = new Set<string>();
+  private lockedScope: ReadonlySet<string> = new Set();
   private donors: AttachedDonor[] = [];
   private pendingChoice: AnswerChoice | undefined;
   uploadState: UploadResult['outcome'] | 'idle' | 'drift' | 'expired' | 'failed' = 'idle';
@@ -137,7 +137,8 @@ export class EditorController {
       : null;
   }
   private suspendedRequest: string | null = null;
-  private submittedVersion: number | null = null;
+  /** The text whose result is being checked: this tab's upload or reopened draft. */
+  private submitted: { version: number | null; text: string } | null = null;
   private readonly initialVersionId: number;
   error = '';
   errorPath: string | null = null;
@@ -147,6 +148,11 @@ export class EditorController {
     null;
   private cachedOriginal: { version: number; value: ReturnType<typeof analyzeDefinition> } | null =
     null;
+  private cachedScopeLock: {
+    analysis: ReturnType<typeof analyzeDefinition>;
+    locked: ReadonlySet<string>;
+    value: ScopeLockContract | null;
+  } | null = null;
   private cachedDirty: { original: number; modified: number; value: boolean } | null = null;
   get originalAnalysis() {
     const version = this.original.getVersionId();
@@ -174,7 +180,7 @@ export class EditorController {
     this.versionAnchored.set(this.lastAltVersion, true);
     if (document.pendingText !== null) {
       this.uploadState = 'unknown';
-      this.submittedVersion = modified.getVersionId();
+      this.submitted = { version: modified.getVersionId(), text: modified.getValue() };
     }
     this.subscription = modified.onDidChangeContent((event) => {
       this.appliedLocations = [];
@@ -208,9 +214,12 @@ export class EditorController {
     return this.analysis.ok;
   }
   get scopeLock(): ScopeLockContract | null {
-    if (this.document.capability === 'draft' || !this.lockedScope.size || !this.analysis.ok)
-      return null;
-    return describeScopeLock(this.analysis, this.lockedScope);
+    const { analysis, lockedScope: locked } = this;
+    if (this.document.capability === 'draft' || !locked.size || !analysis.ok) return null;
+    // The outline asks once or twice per action, and each answer scans every action.
+    if (this.cachedScopeLock?.analysis !== analysis || this.cachedScopeLock.locked !== locked)
+      this.cachedScopeLock = { analysis, locked, value: describeScopeLock(analysis, locked) };
+    return this.cachedScopeLock.value;
   }
   isScopeLocked(pointer: string): boolean {
     return this.scopeLock?.targets.some((target) => target.pointer === pointer) ?? false;
@@ -235,7 +244,7 @@ export class EditorController {
   }
   clearScopeLock() {
     if (this.busy || !this.lockedScope.size) return;
-    this.lockedScope.clear();
+    this.lockedScope = new Set();
     this.sentPrompt = null;
     this.lastAttachment = null;
     if (this.error === 'PATCH_OUTSIDE_SCOPE') {
@@ -249,7 +258,7 @@ export class EditorController {
       return Promise.resolve();
     const choice = this.pendingChoice;
     const previousResponse = this.handoff.previousResponse;
-    this.lockedScope.clear();
+    this.lockedScope = new Set();
     this.pendingChoice = undefined;
     if (!choice) this.answer = previousResponse;
     return this.preparePatch(false, choice);
@@ -342,7 +351,7 @@ export class EditorController {
   }
   get hasTextChanges() {
     if (this.dirty) return true;
-    if (this.uploadState === 'verified' && this.submittedVersion === this.modified.getVersionId())
+    if (this.uploadState === 'verified' && this.submitted?.version === this.modified.getVersionId())
       return false;
     return this.modified.getValue() !== this.original.getValue();
   }
@@ -494,7 +503,27 @@ export class EditorController {
     this.original.setValue(text);
     this.versionAnchored.clear();
   }
-  importDefinition(text: string) {
+  private checkPending(fresh: FlowDocument) {
+    if (fresh.pendingText === null) return;
+    const clean = !this.hasTextChanges;
+    this.document = fresh;
+    this.replaceOriginal(fresh.text);
+    if (clean && this.modified.getValue() !== fresh.text) {
+      this.modified.setValue(fresh.text);
+      this.lastAltVersion = this.modified.getAlternativeVersionId();
+      this.versionAnchored.set(this.lastAltVersion, true);
+    }
+    this.uploadState = 'unknown';
+    this.submitted = {
+      version: this.modified.getValue() === fresh.pendingText ? this.modified.getVersionId() : null,
+      text: fresh.pendingText,
+    };
+    this.uploadError = null;
+    this.rejection = null;
+    this.awaitingUploadRepair = false;
+    throw new ApiFailure('UPLOAD_PENDING');
+  }
+  importDefinition(text: string, cancelled: () => boolean) {
     if (this.document.capability === 'draft' || this.writing || this.uploadState === 'unknown')
       return Promise.resolve();
     return this.run(async () => {
@@ -503,16 +532,8 @@ export class EditorController {
       if (this.deps.reloadLive) {
         try {
           const fresh = await this.deps.reloadLive();
-          if (!this.alive) return;
-          if (fresh.pendingText !== null) {
-            this.document = fresh;
-            this.replaceOriginal(fresh.text);
-            this.uploadState = 'unknown';
-            this.uploadError = null;
-            this.rejection = null;
-            this.awaitingUploadRepair = false;
-            throw new ApiFailure('UPLOAD_PENDING');
-          }
+          if (!this.alive || cancelled()) return;
+          this.checkPending(fresh);
           this.document = fresh;
           this.replaceOriginal(fresh.text);
           this.uploadState = 'idle';
@@ -520,19 +541,19 @@ export class EditorController {
           this.rejection = null;
           this.awaitingUploadRepair = false;
           if (fresh.capability === 'draft') {
-            this.lockedScope.clear();
+            this.lockedScope = new Set();
             this.donors = [];
             this.pendingChoice = undefined;
             return;
           }
         } catch (error) {
-          if (!this.alive) return;
+          if (!this.alive || cancelled()) return;
           if (error instanceof ApiFailure && error.code === 'UPLOAD_PENDING') throw error;
           if (this.needsReload) this.versionAnchored.clear();
           if (this.needsReload && this.uploadState !== 'expired') throw error;
         }
       }
-      this.lockedScope.clear();
+      this.lockedScope = new Set();
       this.donors = [];
       this.pendingChoice = undefined;
       if (this.modified.getValue() !== text) {
@@ -575,15 +596,7 @@ export class EditorController {
       if (this.deps.reloadLive) {
         const fresh = await this.deps.reloadLive();
         this.check(snapshot);
-        if (fresh.pendingText !== null) {
-          this.document = fresh;
-          this.replaceOriginal(fresh.text);
-          this.uploadState = 'unknown';
-          this.uploadError = null;
-          this.rejection = null;
-          this.awaitingUploadRepair = false;
-          throw new ApiFailure('UPLOAD_PENDING');
-        }
+        this.checkPending(fresh);
         if (fresh.capability === 'draft') {
           this.document = fresh;
           this.replaceOriginal(fresh.text);
@@ -1064,20 +1077,36 @@ export class EditorController {
     this.changed();
   }
   private accept(result: UploadResult) {
+    const foreignPending = this.submitted !== null && this.submitted.version === null;
     this.rejection =
-      this.submittedVersion === this.modified.getVersionId() ? (result.rejection ?? null) : null;
+      !foreignPending && this.submitted?.version === this.modified.getVersionId()
+        ? (result.rejection ?? null)
+        : null;
     this.uploadState = result.outcome;
     this.uploadError = null;
-    if (result.outcome === 'verified' && result.document) {
+    if (result.outcome !== 'verified' || !result.document) return;
+    if (!foreignPending) {
       this.document = result.document;
       this.original.setValue(result.document.text);
+      return;
     }
+    const hadChanges = this.hasTextChanges;
+    this.document = result.document;
+    this.replaceOriginal(result.document.text);
+    if (hadChanges) {
+      this.uploadState = 'conflict';
+      return;
+    }
+    this.modified.setValue(result.document.text);
+    this.lastAltVersion = this.modified.getAlternativeVersionId();
+    this.versionAnchored.set(this.lastAltVersion, true);
+    this.uploadState = 'idle';
   }
   upload() {
     if (!this.writable) return Promise.resolve();
     return this.run(async () => {
       const snapshot = this.capture();
-      this.submittedVersion = snapshot.version;
+      this.submitted = snapshot;
       this.rejection = null;
       this.writing = true;
       this.uploadState = 'idle';
@@ -1118,11 +1147,16 @@ export class EditorController {
     });
   }
   reconcile(acknowledgeUnchanged?: true) {
-    if (this.uploadState !== 'unknown') return Promise.resolve();
+    const { submitted } = this;
+    if (this.uploadState !== 'unknown' || !submitted) return Promise.resolve();
     return this.run(async () => {
       this.uploadError = null;
       try {
-        const result = await this.deps.reconcile(this.document.sessionId, acknowledgeUnchanged);
+        const result = await this.deps.reconcile(
+          this.document.sessionId,
+          submitted.text,
+          acknowledgeUnchanged,
+        );
         if (this.alive) this.accept(result);
       } catch (error) {
         if (!this.alive) return;

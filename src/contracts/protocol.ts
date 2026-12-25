@@ -15,7 +15,7 @@ export const ROUTES = {
   creators: '/api/environments/creators',
   flows: '/api/flows',
   metadata: '/api/flows/metadata',
-  triggerSummary: '/api/flows/trigger-summary',
+  triggerSummaries: '/api/flows/trigger-summaries',
   donorActions: '/api/flows/donor-actions',
   document: '/api/document',
   backups: '/api/document/backups',
@@ -56,5 +56,9 @@ export const TRANSPORT_ERRORS = [
 export type TransportError = (typeof TRANSPORT_ERRORS)[number];
 export type ErrorEnvelope = { error: TransportError };
 
-export const HTTP_LIMITS = { definitionBytes: 4 * 1024 * 1024 } as const;
+export const HTTP_LIMITS = {
+  definitionBytes: 4 * 1024 * 1024,
+  /** About one screen of rows, so opening an environment usually takes one session. */
+  triggerSummaryFlows: 20,
+} as const;
 export const DEFAULT_PORT = 43127;

@@ -30,7 +30,11 @@ export function readRecurrenceStart(value: unknown) {
   };
 }
 
-export function writeRecurrenceStart(input: string, original: unknown, hasTimeZone: boolean) {
+export function writeRecurrenceStart(
+  input: string,
+  original: unknown,
+  timeZone: 'none' | 'kept' | 'new',
+) {
   const previous = readRecurrenceStart(original);
   if (!input.trim()) {
     // An unfamiliar stored expression/format is not an empty field to delete.
@@ -41,7 +45,9 @@ export function writeRecurrenceStart(input: string, original: unknown, hasTimeZo
   if (!match) return null;
   const clock = `${match[1]}:${match[2] ?? '00'}`;
   if (!readRecurrenceStart(clock)) return null;
-  const suffix = hasTimeZone ? '' : 'Z';
+  // The service reads a trailing Z as UTC even beside a time zone. Only choosing
+  // a new time zone asks for its wall clock instead.
+  const suffix = timeZone === 'none' || (timeZone === 'kept' && previous?.zulu) ? 'Z' : '';
   if (previous?.clock === clock) return `${clock}${previous.fraction}${suffix}`;
   return `${clock}${suffix}`;
 }

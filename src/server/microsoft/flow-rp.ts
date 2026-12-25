@@ -218,6 +218,7 @@ export async function readFlowRp(
   context: AuthContext,
   environmentId: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<
   Pick<FlowDocument, 'state' | 'modifiedOn'> & {
     name: string;
@@ -232,7 +233,7 @@ export async function readFlowRp(
   }
 > {
   const name = guidSchema.parse(id);
-  const raw = await reader.json(detailUrl(environmentId, name), context, flowRpResource);
+  const raw = await reader.json(detailUrl(environmentId, name), context, flowRpResource, signal);
   if (
     !isRecord(raw) ||
     raw.name !== name ||

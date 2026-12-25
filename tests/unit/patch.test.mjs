@@ -82,6 +82,8 @@ test('chat text accepts one complete envelope, never a choice between different 
     `OK\n${fence(body, 'json')}\nDone`,
     `Notes [\r\n\`\`\`json\r\n${body}\r\n\`\`\``,
     `説明 {"\n${fence(body, 'json')}`,
+    `I replaced the leading [ in A.\n${body}`,
+    `Removed ( [ and { from both.\n${body}`,
     `${body}\n${body}`,
   ])
     assert.deepEqual(parseAnswer(input), first);
@@ -106,10 +108,24 @@ test('chat text accepts one complete envelope, never a choice between different 
       return true;
     },
   );
-  assert.throws(() => parseAnswer(fence(`[${body}]`, 'json')), { code: 'PATCH_INVALID' });
+  for (const nested of [
+    `[${body}]`,
+    `[${body}`,
+    `{"example": ${body}`,
+    `[1, ${body}`,
+    `[-1, ${body}`,
+    `[null, ${body}`,
+    `[ /* first */ ${body}`,
+  ])
+    assert.throws(() => parseAnswer(fence(nested, 'json')), { code: 'PATCH_INVALID' });
   assert.throws(() => envelope(Array(501).fill({ op: 'remove', path: '/name' })), {
     code: 'PATCH_TOO_LARGE',
   });
+});
+test('a large paste with many unclosed brackets is refused quickly', () => {
+  const started = performance.now();
+  assert.throws(() => parseAnswer('if (x) {\n'.repeat(20_000)), { code: 'PATCH_INVALID' });
+  assert.ok(performance.now() - started < 1000);
 });
 test('operation comments are metadata but a comment inside a value remains definition data', () => {
   const operation = { op: 'add', path: '/note', value: { comment: 'keep' } };

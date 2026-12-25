@@ -6,6 +6,10 @@ import {
   flowStatePresentation,
 } from './presentation.js';
 
+// Full-width, half-width and decomposed forms look the same to the user.
+const searchable = (text: string, locale: string) =>
+  text.normalize('NFKC').toLocaleLowerCase(locale);
+
 export const ENVIRONMENT_SORTS = ['name-asc', 'name-desc', 'created-desc', 'created-asc'] as const;
 export type EnvironmentSort = (typeof ENVIRONMENT_SORTS)[number];
 
@@ -21,7 +25,7 @@ export function evaluateEnvironments(
   locale: string,
   favorites: ReadonlySet<string>,
 ) {
-  const search = query.search.trim().toLocaleLowerCase(locale);
+  const search = searchable(query.search, locale).trim();
   type Option = { value: string; label: string; count: number };
   const types = new Map<string, Option>();
   const regions = new Map<string, Option>();
@@ -59,7 +63,7 @@ export function evaluateEnvironments(
     const { type, region } = display;
     const matchesType = !selectedType || selectedType.value === type.value;
     const matchesRegion = !selectedRegion || selectedRegion.value === region.value;
-    const matchesSearch = display.searchText.toLocaleLowerCase(locale).includes(search);
+    const matchesSearch = searchable(display.searchText, locale).includes(search);
     const included = matchesSearch && (!query.favoritesOnly || favorites.has(item.id));
     countOption(types, type, Number(included && matchesRegion));
     countOption(regions, region, Number(included && matchesType));
@@ -159,7 +163,7 @@ export function evaluateFlows(
     memberships.set(workflow, members);
   }
   const userId = identity(metadata?.currentUserId ?? '');
-  const search = query.search.trim().toLocaleLowerCase(locale);
+  const search = searchable(query.search, locale).trim();
   const selectedSolution = identity(query.solution);
   const solutionApplied = selectedSolution !== 'all' && metadata?.solutionsAvailable === true;
   const rows = flows.map((flow, index) => {
@@ -177,26 +181,27 @@ export function evaluateFlows(
       memberOf,
       owned: flow.owned ?? (userId && ownerId ? ownerId === userId : null),
       favorite: isFavorite(flow),
-      searched: [
-        flow.name,
-        flow.description,
-        flow.uniqueName,
-        flow.owner,
-        flow.createdBy,
-        flow.modifiedBy,
-        flow.state,
-        flow.stateLabel,
-        flow.statusLabel,
-        flow.componentStateLabel,
-        state.label,
-        state.english,
-        flow.state === 'active' && flow.provider === 'dataverse' ? 'Activated' : '',
-        ...solutionText,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLocaleLowerCase(locale)
-        .includes(search),
+      searched: searchable(
+        [
+          flow.name,
+          flow.description,
+          flow.uniqueName,
+          flow.owner,
+          flow.createdBy,
+          flow.modifiedBy,
+          flow.state,
+          flow.stateLabel,
+          flow.statusLabel,
+          flow.componentStateLabel,
+          state.label,
+          state.english,
+          flow.state === 'active' && flow.provider === 'dataverse' ? 'Activated' : '',
+          ...solutionText,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        locale,
+      ).includes(search),
     };
   });
   type Dimension = 'ownership' | 'state' | 'solution' | 'favorites';

@@ -522,10 +522,25 @@ export class GraphRenderer {
           y: camera.center.y + nextAnchor.y - oldAnchor.y,
         },
       });
-    } else if (camera && !camera.fitted) this.moveCamera(camera);
+    } else if (camera && !camera.fitted && this.showsAnyNode(camera)) this.moveCamera(camera);
     else this.fit();
     this.selected = null;
     this.present(branchLabel, selected);
+  }
+
+  // An edit can move the whole layout away from a camera saved before it.
+  private showsAnyNode({ zoom, center }: Camera) {
+    const size = this.sizes[0];
+    if (!size?.x || !size.y) return true;
+    const x = size.x / 2 / zoom;
+    const y = size.y / 2 / zoom;
+    return [...(this.scenes[0]?.layout.boxes.values() ?? [])].some(
+      (box) =>
+        box.x < center.x + x &&
+        box.x + box.width > center.x - x &&
+        box.y < center.y + y &&
+        box.y + box.height > center.y - y,
+    );
   }
 
   present(branchLabel: BranchLabel, selected: string | null) {

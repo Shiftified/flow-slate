@@ -207,7 +207,7 @@ export function planRecurrence(analysis: Analysis, name: string, form: Recurrenc
     const start = writeRecurrenceStart(
       form.startTime,
       item.value.startTime,
-      !!form.timeZone.trim(),
+      !form.timeZone.trim() ? 'none' : timeZoneChanged ? 'new' : 'kept',
     );
     if (start === null) return { ok: false as const, error: 'invalidStart' as const };
     change(changes, 'startTime', item.value.startTime, start || undefined);

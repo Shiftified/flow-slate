@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
-import type { Flow } from '../../src/contracts/browsing.js';
+import type { Flow, TriggerFact, TriggerSummaries } from '../../src/contracts/browsing.js';
 
 const tenant = '11111111-1111-1111-1111-111111111111';
 const workflow = '22222222-2222-2222-2222-222222222222';
@@ -37,6 +37,10 @@ async function selectLocale(page: Page, locale: keyof typeof localeLabels) {
   await page.getByRole('button', { name: localeLabels[locale], exact: true }).click();
 }
 
+type SummaryRequest = { environmentId: string; flowIds: string[] };
+const summarize = (flowIds: string[], kind: TriggerFact['kind']): TriggerSummaries['summaries'] =>
+  flowIds.map((flowId) => ({ flowId, triggers: [{ kind }] }));
+
 function rowLink(page: Page, name: RegExp) {
   return page.getByRole('link', { name }).and(page.locator('.browse-row-main'));
 }
@@ -49,7 +53,7 @@ async function fixtures(
     flows?: Flow[];
     flowRpAvailable?: (environmentId: string) => boolean;
     metadata?: (environmentId: string) => Promise<unknown>;
-    triggerSummary?: (url: URL) => Promise<unknown>;
+    triggerSummaries?: (request: SummaryRequest) => Promise<TriggerSummaries['summaries']>;
   } = {},
 ) {
   let configured = options.configured ?? false;
@@ -188,8 +192,18 @@ async function fixtures(
           text: JSON.stringify({ $schema: 'test', contentVersion: '1', triggers: {}, actions: {} }),
         };
         break;
-      case '/api/flows/trigger-summary':
-        body = options.triggerSummary ? await options.triggerSummary(url) : { triggers: [] };
+      case '/api/flows/trigger-summaries':
+        try {
+          const flowIds = url.searchParams.getAll('flowId');
+          const environmentId = url.searchParams.get('environmentId') ?? '';
+          body = {
+            summaries: options.triggerSummaries
+              ? await options.triggerSummaries({ environmentId, flowIds })
+              : flowIds.map((flowId) => ({ flowId, triggers: [] })),
+          };
+        } catch {
+          return route.fulfill({ status: 502, json: { error: 'MICROSOFT_UNAVAILABLE' } });
+        }
         break;
       default:
         throw new Error(`Unexpected API request: ${url.pathname}`);
@@ -641,7 +655,7 @@ test('header search preserves parent history, filters, scroll and account isolat
 test('visible browsing labels are included in their accessible names', async ({ page }) => {
   await fixtures(page, {
     configured: true,
-    triggerSummary: async () => ({ triggers: [{ kind: 'recurrence' }] }),
+    triggerSummaries: async ({ flowIds }) => summarize(flowIds, 'recurrence'),
   });
   await page.goto('/');
   const environment = rowLink(page, /^Production(?:\s|$)/);
@@ -831,10 +845,10 @@ test('environment filters compose, survive navigation, and keep rows during a fa
   await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
 });
 
-test('trigger summaries wait for visible rows and never leak across environments', async ({
+test('trigger summaries read visible rows in one batch and never leak across or block the next environment', async ({
   page,
 }) => {
-  const calls: URL[] = [];
+  const calls: SummaryRequest[] = [];
   let release!: () => void;
   const delay = new Promise<void>((resolve) => {
     release = resolve;
@@ -842,13 +856,10 @@ test('trigger summaries wait for visible rows and never leak across environments
   await fixtures(page, {
     configured: true,
     flowCount: 30,
-    triggerSummary: async (url) => {
-      calls.push(url);
-      if (url.searchParams.get('environmentId') === tenant) {
-        await delay;
-        return { triggers: [{ kind: 'recurrence' }] };
-      }
-      return { triggers: [{ kind: 'manual' }] };
+    triggerSummaries: async (request) => {
+      calls.push(request);
+      if (request.environmentId === tenant) await delay;
+      return summarize(request.flowIds, request.environmentId === tenant ? 'recurrence' : 'manual');
     },
   });
   await page.goto('/');
@@ -857,34 +868,126 @@ test('trigger summaries wait for visible rows and never leak across environments
   await expect(first).toBeVisible();
   const ownerBefore = await first.locator('[id$="-owner"]').boundingBox();
   const modifiedBefore = await first.locator('[id$="-modified"]').boundingBox();
-  await expect.poll(() => calls.length).toBe(2);
-  expect(calls.map((url) => url.searchParams.get('flowId'))).toEqual([
-    '22222222-2222-2222-2222-000000000001',
-    '22222222-2222-2222-2222-000000000002',
-  ]);
+  await expect.poll(() => calls.length).toBe(1);
+  const onScreen = await page.locator('[data-browse-id]').evaluateAll((rows) => {
+    const bottom = rows[0]?.closest('.table-scroll')?.getBoundingClientRect().bottom ?? 0;
+    return rows
+      .filter((row) => row.getBoundingClientRect().top < bottom)
+      .map((row) => row.getAttribute('data-browse-id'));
+  });
+  expect(onScreen.length).toBeGreaterThan(2);
+  expect(calls[0]?.flowIds).toEqual(expect.arrayContaining(onScreen));
+  const lastId = '22222222-2222-2222-2222-000000000030';
+  expect(calls[0]?.flowIds).not.toContain(lastId);
   await expect(page.getByRole('link', { name: /Approval 01 を Power Automate/ })).toHaveAttribute(
     'href',
     `https://make.powerautomate.com/environments/${tenant}/solutions/~preferred/flows/22222222-2222-2222-2222-000000000001/details`,
   );
   await page.getByRole('button', { name: '環境一覧へ戻る' }).click();
   await rowLink(page, /^Sandbox(?:\s|$)/).click();
-  await expect(first).toBeVisible();
-  expect(calls).toHaveLength(2);
-  release();
   await expect(first.getByText('手動', { exact: true })).toBeVisible();
+  const readsOf = (id: string) =>
+    calls.filter((call) => call.environmentId === id).flatMap((call) => call.flowIds);
+  const oldReads = readsOf(tenant);
+  expect(oldReads).toEqual(calls[0]?.flowIds);
+  expect(readsOf(secondEnvironment)).not.toContain(lastId);
+  const oldAnswer = page.waitForResponse(
+    (response) =>
+      response.url().includes('/trigger-summaries?') &&
+      response.url().includes(`environmentId=${tenant}`),
+  );
+  release();
+  await (await oldAnswer).finished();
   const ownerAfter = await first.locator('[id$="-owner"]').boundingBox();
   const modifiedAfter = await first.locator('[id$="-modified"]').boundingBox();
   expect(Math.abs((ownerBefore?.x ?? 0) - (ownerAfter?.x ?? -999))).toBeLessThanOrEqual(1);
   expect(Math.abs((modifiedBefore?.x ?? 0) - (modifiedAfter?.x ?? -999))).toBeLessThanOrEqual(1);
   await expect(page.getByText('定期実行', { exact: true })).toHaveCount(0);
-  const oldReads = calls.filter((url) => url.searchParams.get('environmentId') === tenant);
-  expect(oldReads).toHaveLength(2);
-  const lastId = '22222222-2222-2222-2222-000000000030';
-  expect(calls.some((url) => url.searchParams.get('flowId') === lastId)).toBe(false);
   await page.screenshot({ path: 'test-results/browsing-flows-ja-triggers.png', fullPage: true });
   const last = rowLink(page, /^Approval 30(?:\s|$)/);
   await last.scrollIntoViewIfNeeded();
   await expect(last.getByText('手動', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '環境一覧へ戻る' }).click();
+  await rowLink(page, /^Production(?:\s|$)/).click();
+  await expect(first.getByText('定期実行', { exact: true })).toBeVisible();
+  expect(readsOf(tenant).filter((id) => id === oldReads[0])).toHaveLength(1);
+});
+
+test('Refresh retries a trigger label that failed to load', async ({ page }) => {
+  const [readable, broken] = [1, 2].map((n) => `22222222-2222-2222-2222-00000000000${n}`);
+  let state: 'down' | 'partial' | 'up' = 'down';
+  const calls: string[][] = [];
+  await fixtures(page, {
+    configured: true,
+    flowCount: 2,
+    triggerSummaries: async ({ flowIds }) => {
+      calls.push(flowIds);
+      if (state === 'down') throw Error('throttled');
+      return summarize(flowIds, 'recurrence').map((summary) =>
+        state === 'partial' && summary.flowId === broken ? { ...summary, triggers: null } : summary,
+      );
+    },
+  });
+  await page.goto('/');
+  const failed = page.waitForResponse('**/api/flows/trigger-summaries?**');
+  await rowLink(page, /^Production(?:\s|$)/).click();
+  await failed;
+  await expect(page.locator('[data-trigger-state="ready"]')).toHaveCount(0);
+  const refresh = page.getByRole('button', { name: '更新', exact: true });
+  state = 'partial';
+  await refresh.click();
+  await expect(rowLink(page, /^Approval 01(?:\s|$)/).getByText('定期実行')).toBeVisible();
+  await expect(page.locator('[data-trigger-state="ready"]')).toHaveCount(1);
+  state = 'up';
+  await expect(refresh).toBeEnabled();
+  await refresh.click();
+  await expect(page.locator('[data-trigger-state="ready"]')).toHaveCount(2);
+  expect(calls).toEqual([[readable, broken], [readable, broken], [broken]]);
+});
+
+test('stars that storage refuses stay for this visit', async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+  });
+  await fixtures(page, { configured: true });
+  await page.goto('/');
+  const star = (name: string) => page.getByRole('button', { name: `お気に入り: ${name}` });
+  await star('Production').click();
+  await star('Sandbox').click();
+  await expect(star('Production')).toHaveAttribute('aria-pressed', 'true');
+  await expect(star('Sandbox')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('an unknown pasted address shows the not-found page', async ({ page }) => {
+  await fixtures(page, { configured: true });
+  await page.goto('/');
+  await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  for (const hash of ['//evil.example/x', '/\\evil', 'missing']) {
+    await page.evaluate((value) => {
+      window.location.hash = value;
+    }, hash);
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.goBack();
+    await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  }
+});
+
+test('favorites from two tabs are both kept', async ({ context }) => {
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  for (const page of [first, second]) {
+    await fixtures(page, { configured: true });
+    await page.goto('/');
+    await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  }
+  const star = (page: Page, name: string) =>
+    page.getByRole('button', { name: `お気に入り: ${name}` });
+  await star(first, 'Production').click();
+  await star(second, 'Sandbox').click();
+  await first.reload();
+  await expect(star(first, 'Production')).toHaveAttribute('aria-pressed', 'true');
+  await expect(star(first, 'Sandbox')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('Flow RP shared and personal rows keep zero-CLS trigger columns, display names, and portal links', async ({
@@ -921,20 +1024,20 @@ test('Flow RP shared and personal rows keep zero-CLS trigger columns, display na
   await fixtures(page, {
     configured: true,
     flows: rows,
-    triggerSummary: async (url) => {
-      const flowId = url.searchParams.get('flowId') ?? '';
-      requested.push(flowId);
-      return flowId === `flowrp~${sharedRpId}`
-        ? {
-            triggers: [
-              {
+    triggerSummaries: async ({ flowIds }) => {
+      requested.push(...flowIds);
+      return flowIds.map((flowId) => ({
+        flowId,
+        triggers: [
+          flowId === `flowrp~${sharedRpId}`
+            ? {
                 kind: 'connectorWebhook',
                 connector: 'shared_microsoftforms',
                 operationId: 'CreateFormWebhook',
-              },
-            ],
-          }
-        : { triggers: [{ kind: 'recurrence' }] };
+              }
+            : { kind: 'recurrence' },
+        ],
+      }));
     },
   });
   await page.route('**/api/session/profile?**', (route) =>

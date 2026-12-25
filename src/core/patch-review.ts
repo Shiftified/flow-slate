@@ -1078,9 +1078,15 @@ function buildReviewReachability(
 
   const removedWrittenVariables = new Set<string>();
   for (const action of before.actions) {
-    if (pairs.byBefore.has(action.pointer)) continue;
+    const pair = pairs.byBefore.get(action.pointer);
+    const stillWritten = new Set(
+      pair && keptBranches.has(pair)
+        ? scanActionUsage(pair.after).writtenVariables.map((name) => name.toLowerCase())
+        : [],
+    );
     for (const variable of scanActionUsage(action).writtenVariables)
-      removedWrittenVariables.add(variable.toLowerCase());
+      if (!stillWritten.has(variable.toLowerCase()))
+        removedWrittenVariables.add(variable.toLowerCase());
   }
 
   if (

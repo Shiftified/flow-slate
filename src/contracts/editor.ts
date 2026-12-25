@@ -31,9 +31,10 @@ export const loadDocumentSchema = z
 export const uploadSchema = z
   .object({ account: z.string().min(1), sessionId: guidSchema, text: z.string() })
   .strict();
-export const reconcileSchema = uploadSchema
-  .omit({ text: true })
-  .extend({ acknowledgeUnchanged: z.literal(true).optional() });
+/** `text` is what the tab sent. The server compares it with the flow as stored now. */
+export const reconcileSchema = uploadSchema.extend({
+  acknowledgeUnchanged: z.literal(true).optional(),
+});
 export const definitionErrorCode = z.enum([
   'InvalidTemplate',
   'InvalidOpenApiFlow',

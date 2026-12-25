@@ -8,7 +8,7 @@ import {
   proposalSchema,
   sessionSchema,
   successSchema,
-  triggerSummarySchema,
+  triggerSummariesSchema,
 } from '../../contracts/browsing.js';
 import {
   backupContentSchema,
@@ -109,11 +109,11 @@ export const api = {
     }),
   upload: (account: string, sessionId: string, text: string) =>
     request(ROUTES.upload, uploadResultSchema, post({ account, sessionId, text })),
-  reconcile: (account: string, sessionId: string, acknowledgeUnchanged?: true) =>
+  reconcile: (account: string, sessionId: string, text: string, acknowledgeUnchanged?: true) =>
     request(
       ROUTES.reconcile,
       uploadResultSchema,
-      post({ account, sessionId, acknowledgeUnchanged }),
+      post({ account, sessionId, text, acknowledgeUnchanged }),
     ),
   session: (signal?: AbortSignal) =>
     request(ROUTES.session, sessionSchema, { signal: signal ?? null }),
@@ -138,13 +138,11 @@ export const api = {
     request(environmentRoute(ROUTES.metadata, id, account), metadataSchema, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
     }),
-  triggerSummary: (
-    row: { account: string; environmentId: string; flowId: string },
-    signal?: AbortSignal,
-  ) =>
-    request(`${ROUTES.triggerSummary}?${new URLSearchParams(row)}`, triggerSummarySchema, {
-      signal: signal ?? null,
-    }),
+  triggerSummaries: (account: string, environmentId: string, flowIds: readonly string[]) => {
+    const query = new URLSearchParams({ account, environmentId });
+    for (const flowId of flowIds) query.append('flowId', flowId);
+    return request(`${ROUTES.triggerSummaries}?${query}`, triggerSummariesSchema);
+  },
   donorActions: (
     target: { account: string; environmentId: string; flowId: string },
     signal?: AbortSignal,

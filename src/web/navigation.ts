@@ -32,6 +32,18 @@ export function markHistoryOwner(owner: string) {
 export function createWorkspaceRouter(routes: Parameters<typeof createHashRouter>[0]) {
   const bootstrap = window.history.state?.idx === undefined;
   const router = createHashRouter(routes);
+  // A pasted or bookmarked link changes only the hash. The browser then adds a
+  // history entry the router cannot number, and its leave check skips those.
+  window.navigation?.addEventListener('navigate', (event) => {
+    if (!event.hashChange || !event.cancelable || event.navigationType === 'traverse') return;
+    event.preventDefault();
+    if (event.destination.url === window.location.href) return;
+    // The router refuses paths such as //host as external. Those are unknown pages here.
+    const path = new URL(event.destination.url).hash.slice(1).replace(/^[/\\]*/, '/');
+    void router.navigate(path, {
+      replace: event.navigationType === 'replace',
+    });
+  });
   const location = router.state.location;
   // Only a newly arrived document needs ancestors. Reload and POP already have a stack.
   const match =

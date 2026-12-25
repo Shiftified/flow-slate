@@ -140,7 +140,7 @@ export function LocalImport({
     if (!controller) return;
     const currentSession = sessionRef.current;
     setError(null);
-    await controller.importDefinition(candidateText);
+    await controller.importDefinition(candidateText, () => sessionRef.current !== currentSession);
     if (sessionRef.current !== currentSession || !dialog.current?.open) return;
     if (controller.error) {
       setError(t(`error.${controller.error}` as never, { limitMiB }));

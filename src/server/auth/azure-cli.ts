@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import path from 'node:path';
 import { AppError } from '../errors.js';
 
@@ -28,6 +28,19 @@ export function cliInvocation(args: string[], root: string, env = process.env) {
   };
 }
 
+// The wrapper starts az, which starts Python. Ending only the wrapper leaves both.
+function stopTree(child: ChildProcess) {
+  if (process.platform !== 'win32' || !child.pid) {
+    child.kill();
+    return;
+  }
+  const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/taskkill.exe');
+  spawn(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  }).once('error', () => child.kill());
+}
+
 export function createCli(root: string, env = process.env): RunCli {
   return (args) =>
     new Promise((resolve, reject) => {
@@ -43,16 +56,17 @@ export function createCli(root: string, env = process.env): RunCli {
       let tooLarge = false;
       const timer = setTimeout(
         () => {
-          child.kill();
+          stopTree(child);
           reject(new AppError('CLI_FAILED', 503));
         },
         args[0] === 'login' ? 300000 : 60000,
       );
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
+        if (tooLarge) return;
         if (text.length + chunk.length > 2 * 1024 * 1024) {
           tooLarge = true;
-          child.kill();
+          stopTree(child);
         } else text += chunk;
       });
       // Provider diagnostics can contain credentials. Drain without logging or

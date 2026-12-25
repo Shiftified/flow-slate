@@ -65,11 +65,11 @@ try {
     $env:AZURE_LOGGING_ENABLE_LOG_FILE = 'false'
     $Version = & $PowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts/run-az.ps1')
     if ($LASTEXITCODE -ne 0 -or ($Version -join "`n" | ConvertFrom-Json).'azure-cli' -ne $Pins.azureCli) { throw 'The shipped CLI wrapper did not execute the pinned CLI.' }
-    # This scoped check proves installed startup does not request downloads.
-    function Invoke-WebRequest { throw 'Unexpected download during installed startup.' }
-    $Installed = & (Join-Path $Root 'scripts/ensure-tools.ps1')
+    # The launcher announces every download address before requesting it.
+    $Startup = @(& (Join-Path $Root 'scripts/ensure-tools.ps1') 6>&1)
+    if (@($Startup | Where-Object { "$_" -match 'https?://' }).Count) { throw 'Unexpected download during installed startup.' }
+    $Installed = $Startup[-1]
     if ([IO.Path]::GetFullPath($Installed.node) -ne [IO.Path]::GetFullPath($Node) -or [IO.Path]::GetFullPath($Installed.az) -ne [IO.Path]::GetFullPath($Azure)) { throw 'Installed runtime selection changed.' }
-    Remove-Item Function:\Invoke-WebRequest
     $env:FLOWSLATE_PORT = '0'
     $Out = Join-Path $Temp 'startup.txt'
     $Err = Join-Path $Temp 'startup-error.txt'

@@ -34,17 +34,20 @@ export function expressionRanges(value: string) {
 // or uncertain variable calls suppress unused-variable advice, not other checks.
 export function expressionReferences(text: string, span: SourceSpan) {
   const raw = text.slice(span.start, span.end);
-  const value: unknown = JSON.parse(raw);
   const references: { functionName: string; name: string; span: SourceSpan }[] = [];
+  // Every expression needs an @, written directly or as a JSON escape.
+  if (!raw.includes('@') && !raw.includes('\\')) return { references, uncertainVariables: false };
+  const value: unknown = JSON.parse(raw);
   if (typeof value !== 'string') return { references, uncertainVariables: false };
+  const regions = expressionRanges(value);
+  let uncertainVariables = regions.uncertain;
+  if (!regions.ranges.length) return { references, uncertainVariables };
   const offsets: number[] = [];
   for (let index = 1; index < raw.length - 1; ) {
     offsets.push(span.start + index);
     index += raw[index] === '\\' ? (raw[index + 1] === 'u' ? 6 : 2) : 1;
   }
   offsets.push(span.end - 1);
-  const regions = expressionRanges(value);
-  let uncertainVariables = regions.uncertain;
   for (const [start, end] of regions.ranges) {
     for (let index = start; index < end; ) {
       if (value[index] === "'") {
@@ -91,6 +94,14 @@ const ACTION_REFERENCE_FUNCTIONS = new Set([
   'iterationindexes',
 ]);
 const TWO_ARG_ACTION_FUNCTIONS = new Set(['formdatavalue', 'formdatamultivalues', 'multipartbody']);
+const TRIGGER_FUNCTIONS = new Set([
+  'trigger',
+  'triggeroutputs',
+  'triggerbody',
+  'triggerformdatavalue',
+  'triggerformdatamultivalues',
+  'triggermultipartbody',
+]);
 const COMPARISON_FUNCTIONS = new Set([
   'equals',
   'less',
@@ -160,8 +171,7 @@ export function scanExpressionString(value: string) {
       enclosing.push(isComparison ? 'comparison' : 'other');
       if (!standalone) continue;
       if (functionName === 'item') hasItemCall ||= value[index] === ')';
-      if (['trigger', 'triggeroutputs', 'triggerbody'].includes(functionName))
-        hasTriggerReference = true;
+      if (TRIGGER_FUNCTIONS.has(functionName)) hasTriggerReference = true;
       const takesSecondArgument = TWO_ARG_ACTION_FUNCTIONS.has(functionName);
       const isActionReference = takesSecondArgument || ACTION_REFERENCE_FUNCTIONS.has(functionName);
       if (!isActionReference && functionName !== 'variables' && functionName !== 'parameters')

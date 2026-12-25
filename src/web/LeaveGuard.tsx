@@ -58,7 +58,8 @@ export function LeaveGuard({ children }: { children: ReactNode }) {
   const opener = useRef<HTMLElement | null>(null);
   const [confirming, setConfirming] = useState(false);
   const pendingConfirm = useRef<((proceed: boolean) => void) | null>(null);
-  const blocker = useBlocker(() => {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname === nextLocation.pathname) return false;
     const state = work.current();
     return state === 'writing' || (!permitted.current && state !== null);
   });
@@ -105,7 +106,11 @@ export function LeaveGuard({ children }: { children: ReactNode }) {
       setConfirming(false);
       pendingConfirm.current?.(true);
       pendingConfirm.current = null;
-    } else blocker.proceed?.();
+    } else {
+      permitted.current = true;
+      dialog.current?.close();
+      blocker.proceed?.();
+    }
   }
   const guard = useMemo<Guard>(
     () => ({

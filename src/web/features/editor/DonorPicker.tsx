@@ -125,7 +125,8 @@ export function DonorPicker({
     queryFn: ({ signal }) => api.flows(selectedEnvId, owner, signal),
     enabled: isOpen && connected && activeSource === 'flows' && Boolean(selectedEnvId),
   });
-  const flows = flowsQuery.data?.flows ?? [];
+  // A closed dialog stays mounted, and the flow list may already be cached.
+  const flows = isOpen ? (flowsQuery.data?.flows ?? []) : [];
   const loadingFlows = flowsQuery.isLoading;
 
   useEffect(() => {

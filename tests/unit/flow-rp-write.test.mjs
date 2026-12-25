@@ -9,6 +9,8 @@ import { createDocuments } from '../../.cache/node/server/microsoft/documents.js
 import { createInventory } from '../../.cache/node/server/microsoft/inventory.js';
 import { createReader } from '../../.cache/node/server/microsoft/reads.js';
 
+import { pendingEditorTests } from './pending-editor.mjs';
+
 const tenant = '11111111-1111-1111-1111-111111111111';
 const person = '22222222-2222-2222-2222-222222222222';
 const flow = '33333333-3333-3333-3333-333333333333';
@@ -48,7 +50,7 @@ function cloud(
   const patches = [];
   let backupEffect = () => {};
   let responseMode = 'success';
-  let listFailure = false;
+  let listFailure = 0;
   let delayed;
   const fetchAzure = async (input, options) => {
     const url = new URL(input);
@@ -66,7 +68,7 @@ function cloud(
     if (options.method === 'GET') {
       if (url.pathname.endsWith('/flows')) {
         reads.push('flows');
-        if (listFailure) return new Response(null, { status: 403 });
+        if (listFailure) return new Response(null, { status: listFailure });
         const rows =
           url.searchParams.get('$filter') === "properties/sharedUserType eq 'Owner'"
             ? shared
@@ -120,10 +122,11 @@ function cloud(
     });
     await inventory.environments(account);
     return {
+      clearIdle: service.clearIdle,
       open: () => service.load(account, targetEnvironment.id, flowId),
       upload: (document, text = next) => service.upload(account, document.sessionId, text),
-      reconcile: (document, acknowledgeUnchanged) =>
-        service.reconcile(account, document.sessionId, acknowledgeUnchanged),
+      reconcile: (document, acknowledgeUnchanged, text = next) =>
+        service.reconcile(account, document.sessionId, text, acknowledgeUnchanged),
     };
   }
   return {
@@ -132,8 +135,8 @@ function cloud(
     detail,
     reads,
     patches,
-    failLists: () => {
-      listFailure = true;
+    failLists: (status = 403) => {
+      listFailure = status;
     },
     onBackup: (effect) => {
       backupEffect = effect;
@@ -153,6 +156,35 @@ async function attemptDirectory(t) {
   );
   return () => localFlowRpAttempts(root);
 }
+
+pendingEditorTests('Flow RP', next, async (t, outcome) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  const document = await service.open();
+  f.respond(
+    outcome === 'rejected'
+      ? () => {
+          f.detail.definition = null;
+          return Response.json(
+            { error: { code: 'InvalidTemplate', action: 'Save' } },
+            { status: 400 },
+          );
+        }
+      : 'delayed',
+  );
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  return {
+    document,
+    reloadLive: service.open,
+    reconcile: (sessionId, text, acknowledge) =>
+      service.reconcile({ sessionId }, acknowledge, text),
+    recover() {
+      if (outcome === 'landed') f.finishDelayed();
+      else f.detail.definition = original;
+    },
+  };
+});
 
 test('an owned My flow saves once and preserves the exact remote connection shape', async (t) => {
   const attempts = await attemptDirectory(t);
@@ -542,6 +574,44 @@ test('a lost response stays pending with an old read-back through restart until 
   assert.equal((await afterVerification.open()).pendingText, null);
 });
 
+test('tabs restored together after a restart each learn that the write was saved', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  f.respond('delayed');
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  const restarted = await f.connect(attempts());
+  const tabs = await Promise.all([restarted.open(), restarted.open()]);
+  restarted.clearIdle();
+  for (let i = 0; i < 32; i++) await restarted.open();
+  for (const tab of tabs) assert.equal((await restarted.reconcile(tab)).outcome, 'unknown');
+  f.finishDelayed();
+  for (const tab of tabs) {
+    assert.equal(tab.pendingText, next);
+    assert.equal((await restarted.reconcile(tab)).outcome, 'verified');
+  }
+  assert.equal((await restarted.open()).pendingText, null);
+  restarted.clearIdle();
+  for (const tab of tabs)
+    await assert.rejects(restarted.reconcile(tab), { code: 'DOCUMENT_EXPIRED' });
+  assert.equal(f.patches.length, 1);
+});
+
+test('an invalid persisted baseline cannot match a live My flow', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const store = attempts();
+  const service = await f.connect(store);
+  f.respond('delayed');
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  const key = JSON.stringify([account, tenant, flow]);
+  const attempt = await store.read(key);
+  attempt.before.text = '{';
+  await store.save(key, attempt);
+  const restarted = await f.connect(attempts());
+  assert.equal((await restarted.reconcile(await restarted.open())).outcome, 'conflict');
+});
+
 test('explicit acknowledgement of the unchanged remote permits a new user-initiated save', async (t) => {
   const f = cloud();
   const attempts = await attemptDirectory(t);
@@ -565,7 +635,47 @@ test('explicit acknowledgement of the unchanged remote permits a new user-initia
   assert.deepEqual(f.patches[1].body.properties.definition, updated);
 });
 
-test('repeated checks report the same read-back conflict and leave upload locked', async (t) => {
+test('checking an older My flow save cannot acknowledge the next pending save', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  const first = await service.open();
+  assert.equal((await service.upload(first)).outcome, 'verified');
+  const second = await service.open();
+  const later = JSON.stringify({ ...updated, contentVersion: '3' });
+  f.respond('delayed');
+  assert.equal((await service.upload(second, later)).outcome, 'unknown');
+  assert.equal((await service.reconcile(first, true)).outcome, 'verified');
+  await assert.rejects(service.upload(second, later), { code: 'UPLOAD_PENDING' });
+  assert.equal(f.patches.length, 2);
+  assert.equal((await service.reconcile(second, true, later)).outcome, 'unchanged');
+});
+
+test('checking again after a verified My flow save reports the save', async (t) => {
+  const attempts = await attemptDirectory(t);
+  const f = cloud();
+  const service = await f.connect(attempts());
+  const document = await service.open();
+  assert.equal((await service.upload(document)).outcome, 'verified');
+  const checked = await service.reconcile(document);
+  assert.equal(checked.outcome, 'verified');
+  assert.deepEqual(JSON.parse(checked.document.text), updated);
+  f.detail.definition = { ...original, contentVersion: '9' };
+  assert.equal((await service.reconcile(document)).outcome, 'conflict');
+  assert.equal(f.patches.length, 1);
+});
+
+test('a throttled ownership list fails the open instead of presenting an owned flow as local-only', async (t) => {
+  const attempts = await attemptDirectory(t);
+  const f = cloud();
+  const service = await f.connect(attempts());
+  f.failLists(429);
+  await assert.rejects(service.open(), { code: 'MICROSOFT_UNAVAILABLE' });
+  f.failLists(403);
+  assert.equal((await service.open()).capability, 'local');
+});
+
+test('repeated checks report the same read-back conflict and never allow an upload over it', async (t) => {
   const f = cloud();
   const attempts = await attemptDirectory(t);
   const service = await f.connect(attempts());
@@ -575,7 +685,7 @@ test('repeated checks report the same read-back conflict and leave upload locked
   f.detail.definition = { ...original, contentVersion: '3' };
   assert.equal((await service.reconcile(document)).outcome, 'conflict');
   assert.equal((await service.reconcile(document)).outcome, 'conflict');
-  await assert.rejects(service.upload(document), { code: 'UPLOAD_PENDING' });
+  await assert.rejects(service.upload(document), { code: 'REMOTE_DRIFT' });
   assert.equal(f.patches.length, 1);
 });
 
@@ -650,14 +760,14 @@ test('Flow RP recurrence edits verify when the server recomputes evaluatedRecurr
   assert.equal(f.detail.definition.triggers.Recurrence.evaluatedRecurrence.interval, 2);
 
   // 2. Formatting-only upload right after stays a semantic no-op without writing.
-  const reformatted = await service.upload(document, JSON.stringify(intervalTwo, null, 2));
+  const reformatted = await service.upload(first.document, JSON.stringify(intervalTwo, null, 2));
   assert.equal(reformatted.outcome, 'verified');
   assert.equal(f.patches.length, 1);
 
   // 3. Subsequent Compose edit still applies cleanly against the updated remote baseline.
   const composeEdit = structuredClone(intervalTwo);
   composeEdit.actions.Save.inputs = 'edited-after-recurrence';
-  const third = await service.upload(document, JSON.stringify(composeEdit));
+  const third = await service.upload(reformatted.document, JSON.stringify(composeEdit));
   assert.equal(third.outcome, 'verified');
   assert.equal(f.patches.length, 2);
 
@@ -665,7 +775,7 @@ test('Flow RP recurrence edits verify when the server recomputes evaluatedRecurr
   const reverted = structuredClone(initialDefinition);
   reverted.actions.Save.inputs = 'edited-after-recurrence';
   reverted.triggers.Recurrence.evaluatedRecurrence.interval = 2;
-  const fourth = await service.upload(document, JSON.stringify(reverted));
+  const fourth = await service.upload(third.document, JSON.stringify(reverted));
   assert.equal(fourth.outcome, 'verified');
   assert.equal(f.patches.length, 3);
   assert.equal(f.detail.definition.triggers.Recurrence.evaluatedRecurrence.interval, 1);

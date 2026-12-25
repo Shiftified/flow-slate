@@ -1,6 +1,14 @@
 import { Button, Tooltip } from '@fluentui/react-components';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router-dom';
 import { CHAT_PRESETS, customChatUrl } from '../../../contracts/ai-chat.js';
@@ -159,7 +167,8 @@ export function Editor({ account }: { account: Account }) {
             },
             download: (filename, text) => downloadTextFile(filename, text),
             upload: (id, text) => api.upload(owner, id, text),
-            reconcile: (id, acknowledgeUnchanged) => api.reconcile(owner, id, acknowledgeUnchanged),
+            reconcile: (id, text, acknowledgeUnchanged) =>
+              api.reconcile(owner, id, text, acknowledgeUnchanged),
             reloadLive: () =>
               api.document(owner, environmentId, flowId, AbortSignal.timeout(15000)),
           },
@@ -213,7 +222,7 @@ export function Editor({ account }: { account: Account }) {
       dispose();
     };
   }, [owner, environmentId, flowId, reload, queryClient]);
-  useEffect(
+  useLayoutEffect(
     () =>
       controller
         ? guard.register(() => {
@@ -577,7 +586,9 @@ export function Editor({ account }: { account: Account }) {
                     size="small"
                     appearance="secondary"
                     icon={<Icon name="branch" />}
-                    disabled={controller.busy || !controller.valid}
+                    disabled={
+                      controller.busy || !controller.valid || controller.uploadState === 'unknown'
+                    }
                     onClick={rebaseWithAi}
                   >
                     {t('save.rebaseAi')}

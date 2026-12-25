@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { uploadResultSchema } from '../../.cache/node/contracts/editor.js';
-import { ROUTES } from '../../.cache/node/contracts/protocol.js';
+import { HTTP_LIMITS, ROUTES } from '../../.cache/node/contracts/protocol.js';
 import { applicationRoutes } from '../../.cache/node/server/application.js';
 import { createSession } from '../../.cache/node/server/auth/session.js';
+import { AppError } from '../../.cache/node/server/errors.js';
 import { createHttpServer } from '../../.cache/node/server/http.js';
 import {
   createDocuments,
@@ -15,6 +16,8 @@ import {
   localBackupStore,
 } from '../../.cache/node/server/microsoft/documents.js';
 import { createReader } from '../../.cache/node/server/microsoft/reads.js';
+
+import { pendingEditorTests } from './pending-editor.mjs';
 
 const tenant = '11111111-1111-1111-1111-111111111111';
 const id = '22222222-2222-2222-2222-222222222222';
@@ -53,15 +56,18 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
   const reads = [];
   const writes = [];
   const backups = [];
+  let tokenFailure = false;
   const session = createSession({
     tenantId: tenant,
     save: async () => {},
-    run: async (args) =>
-      args[1] === 'get-access-token'
-        ? {
-            accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
-          }
-        : { tenantId: tenant, user: { name: 'person@example.test' } },
+    run: async (args) => {
+      if (args[1] !== 'get-access-token')
+        return { tenantId: tenant, user: { name: 'person@example.test' } };
+      if (tokenFailure) throw new AppError('CLI_FAILED', 503);
+      return {
+        accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
+      };
+    },
   });
   let flowRpDef = definition;
   const fetchImpl = async (url, options) => {
@@ -74,6 +80,10 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     if (options.method === 'PATCH') {
       writes.push({ url, options });
       wrote = true;
+      if (mode === 'rejectOffline') {
+        readFailed = true;
+        return Response.json({ error: { code: 'InvalidTemplate' } }, { status: 400 });
+      }
       if (mode instanceof Response) return mode;
       if (mode !== 'reject' && mode !== 'lostUnchanged') {
         const saved = JSON.parse(JSON.parse(options.body).clientdata);
@@ -123,6 +133,12 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     writes,
     backups,
     oldClient,
+    respond: (value) => {
+      mode = value;
+    },
+    failTokens: () => {
+      tokenFailure = true;
+    },
     change: (value) => {
       row = { ...row, ...value };
     },
@@ -135,6 +151,24 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     wrote: () => wrote,
   };
 }
+pendingEditorTests('Dataverse', next, async (_, outcome) => {
+  const f = fixture(
+    outcome === 'landed' ? 'unknown' : outcome === 'rejected' ? 'rejectOffline' : 'lostUnchanged',
+  );
+  const reloadLive = () => f.service.load(owner, tenant, id);
+  const document = await reloadLive();
+  assert.equal(
+    (await f.service.upload(owner, (await reloadLive()).sessionId, next)).outcome,
+    'unknown',
+  );
+  return {
+    document,
+    reloadLive,
+    recover: f.recover,
+    reconcile: (session, text) => f.service.reconcile(owner, session, text),
+  };
+});
+
 test('one conditional upload preserves clientdata/bindings, backs up first and verifies read-back', async () => {
   const openedOn = '2026-12-10T01:02:03Z';
   const savedOn = '2026-12-11T04:05:06Z';
@@ -184,7 +218,7 @@ test('service-added evaluatedRecurrence verifies, keeps submitted text and updat
   assert.equal(result.document.pendingText, null);
   const edited = { ...scheduled, actions: JSON.parse(next).actions };
   assert.equal(
-    (await f.service.upload(owner, doc.sessionId, JSON.stringify(edited))).outcome,
+    (await f.service.upload(owner, result.document.sessionId, JSON.stringify(edited))).outcome,
     'verified',
   );
   assert.equal(f.writes.length, 2);
@@ -229,7 +263,7 @@ test('reconciliation accepts the same service supplement without another write',
   const submitted = JSON.stringify(scheduled);
   assert.equal((await f.service.upload(owner, doc.sessionId, submitted)).outcome, 'unknown');
   f.recover();
-  const result = await f.service.reconcile(owner, doc.sessionId);
+  const result = await f.service.reconcile(owner, doc.sessionId, submitted);
   assert.equal(result.outcome, 'verified');
   assert.equal(result.document.text, submitted);
   assert.equal(f.writes.length, 1);
@@ -246,7 +280,10 @@ test('a previously stored supplement cannot verify a rejected or unchanged lost 
     const result = await f.service.upload(owner, doc.sessionId, JSON.stringify(scheduled));
     assert.equal(result.outcome, mode === 'reject' ? 'unchanged' : 'unknown');
     if (mode === 'lostUnchanged')
-      assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'unchanged');
+      assert.equal(
+        (await f.service.reconcile(owner, doc.sessionId, JSON.stringify(scheduled))).outcome,
+        'unchanged',
+      );
     assert.equal(f.writes.length, 1);
   }
 });
@@ -297,7 +334,7 @@ test('service supplement never masks meaningful read-back differences', async ()
     const doc = await f.service.load(owner, tenant, id);
     const text = JSON.stringify(submitted);
     assert.equal((await f.service.upload(owner, doc.sessionId, text)).outcome, 'conflict');
-    await assert.rejects(f.service.upload(owner, doc.sessionId, text), { code: 'UPLOAD_PENDING' });
+    await assert.rejects(f.service.upload(owner, doc.sessionId, text), { code: 'REMOTE_DRIFT' });
     assert.equal(f.writes.length, 1);
   }
 });
@@ -385,7 +422,7 @@ test('unknown result blocks another write until explicit reconciliation', async 
   assert.equal((await f.service.upload(owner, doc.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'UPLOAD_PENDING' });
   f.recover();
-  assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, doc.sessionId, next)).outcome, 'verified');
   assert.equal(f.writes.length, 1);
 });
 
@@ -396,12 +433,163 @@ test('another editor or reopening the same flow cannot bypass an unresolved writ
   assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, second.sessionId, next), { code: 'UPLOAD_PENDING' });
   const reopened = await f.service.load(owner, tenant, id);
-  assert.equal(reopened.sessionId, first.sessionId);
+  assert.notEqual(reopened.sessionId, first.sessionId);
   assert.equal(reopened.pendingText, next);
   assert.deepEqual(JSON.parse(reopened.text), definition);
   f.recover();
-  assert.equal((await f.service.reconcile(owner, second.sessionId)).outcome, 'verified');
+  // The stored edit belongs to the first editor. The second draft was never sent.
+  const draft = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, second.sessionId, draft), {
+    outcome: 'conflict',
+    document: null,
+  });
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'verified');
+  await assert.rejects(f.service.upload(owner, second.sessionId, next), { code: 'REMOTE_DRIFT' });
   assert.equal(f.writes.length, 1);
+});
+
+test('checking again after a verified save reports the save and never a later draft that was not sent', async () => {
+  const f = fixture();
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'verified');
+  const checked = await f.service.reconcile(owner, first.sessionId, next);
+  assert.equal(checked.outcome, 'verified');
+  assert.deepEqual(JSON.parse(checked.document.text), JSON.parse(next));
+  const unsent = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, checked.document.sessionId, unsent), {
+    outcome: 'unchanged',
+    document: null,
+  });
+  assert.equal(f.writes.length, 1);
+});
+
+test('a rejection is reported only for the text that was refused', async () => {
+  const f = fixture(
+    Response.json({ error: { code: 'InvalidTemplate', message: 'private' } }, { status: 400 }),
+  );
+  const doc = await f.service.load(owner, tenant, id);
+  assert.ok((await f.service.upload(owner, doc.sessionId, next)).rejection);
+  assert.ok((await f.service.reconcile(owner, doc.sessionId, next)).rejection);
+  const corrected = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, doc.sessionId, corrected), {
+    outcome: 'unchanged',
+    document: null,
+  });
+});
+
+test('two tabs that sent the same text both learn that it is stored', async () => {
+  const f = fixture('unknown');
+  const tabs = [await f.service.load(owner, tenant, id), await f.service.load(owner, tenant, id)];
+  assert.equal((await f.service.upload(owner, tabs[0].sessionId, next)).outcome, 'unknown');
+  await assert.rejects(f.service.upload(owner, tabs[1].sessionId, next), {
+    code: 'UPLOAD_PENDING',
+  });
+  f.recover();
+  for (const tab of tabs)
+    assert.equal((await f.service.reconcile(owner, tab.sessionId, next)).outcome, 'verified');
+  assert.equal(f.writes.length, 1);
+});
+
+test('32 saved tabs all stay open and settled writes leave nothing behind', async () => {
+  const f = fixture();
+  const tabs = [];
+  for (let i = 0; i < 32; i += 1) tabs.push(await f.service.load(owner, tenant, `flowrp~${id}`));
+  const saved = await f.service.load(owner, tenant, id);
+  await f.service.upload(owner, saved.sessionId, next);
+  // Only the oldest tab made room for the 33rd flow. The save itself took no place.
+  await assert.rejects(f.service.reconcile(owner, tabs[0].sessionId, next), {
+    code: 'DOCUMENT_EXPIRED',
+  });
+  await assert.rejects(f.service.upload(owner, tabs[1].sessionId, next), {
+    code: 'FLOW_WRITE_PROTECTED',
+  });
+
+  const g = fixture('unknown');
+  const sender = await g.service.load(owner, tenant, id);
+  await g.service.upload(owner, sender.sessionId, next);
+  const reopened = [];
+  for (let i = 0; i < 40; i += 1) reopened.push(await g.service.load(owner, tenant, id));
+  g.recover();
+  await g.service.reconcile(owner, reopened.at(-1).sessionId, next);
+  g.service.clearIdle();
+  for (const tab of [sender, ...reopened])
+    await assert.rejects(g.service.reconcile(owner, tab.sessionId, next), {
+      code: 'DOCUMENT_EXPIRED',
+    });
+});
+
+test('a lost write that never landed leaves each tab its own drift baseline', async () => {
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  for (const checksFirst of [true, false]) {
+    const f = fixture('lostUnchanged');
+    const first = await f.service.load(owner, tenant, id);
+    assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
+    const reopened = await f.service.load(owner, tenant, id);
+    assert.equal(reopened.pendingText, next);
+    assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'unchanged');
+    if (checksFirst)
+      assert.equal(
+        (await f.service.reconcile(owner, reopened.sessionId, next)).outcome,
+        'unchanged',
+      );
+    f.respond('success');
+    assert.equal((await f.service.upload(owner, first.sessionId, later)).outcome, 'verified');
+    if (checksFirst)
+      await assert.rejects(f.service.upload(owner, reopened.sessionId, next), {
+        code: 'REMOTE_DRIFT',
+      });
+    else
+      assert.deepEqual(await f.service.reconcile(owner, reopened.sessionId, next), {
+        outcome: 'conflict',
+        document: null,
+      });
+    assert.equal(f.writes.length, 2);
+  }
+});
+
+test('a finished save is reported even while another tab has an unresolved write', async () => {
+  const f = fixture();
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'verified');
+  const second = await f.service.load(owner, tenant, id);
+  f.respond('lostUnchanged');
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  assert.equal((await f.service.upload(owner, second.sessionId, later)).outcome, 'unknown');
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'verified');
+  await assert.rejects(f.service.upload(owner, second.sessionId, later), {
+    code: 'UPLOAD_PENDING',
+  });
+  assert.equal(f.writes.length, 2);
+  assert.equal((await f.service.reconcile(owner, second.sessionId, later)).outcome, 'unchanged');
+});
+
+test('tabs reopening an unresolved write stop sharing a drift baseline once it is verified', async () => {
+  const f = fixture('unknown');
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
+  const reopened = await f.service.load(owner, tenant, id);
+  f.recover();
+  const settled = await f.service.reconcile(owner, reopened.sessionId, next);
+  assert.equal(settled.outcome, 'verified');
+  const other = await f.service.reconcile(owner, first.sessionId, next);
+  assert.equal(other.outcome, 'verified');
+
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  await f.service.upload(owner, settled.document.sessionId, later);
+  f.recover();
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'conflict');
+  await assert.rejects(f.service.upload(owner, other.document.sessionId, next), {
+    code: 'REMOTE_DRIFT',
+  });
+  assert.equal(f.writes.length, 2);
+});
+
+test('a token failure before the write asks for sign-in instead of an unknown result', async () => {
+  const f = fixture();
+  const doc = await f.service.load(owner, tenant, id);
+  f.failTokens();
+  await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'AUTH_REQUIRED' });
+  assert.equal(f.writes.length, 0);
 });
 
 test('loading beyond the idle limit evicts the oldest untouched session and preserves a pending write', async () => {
@@ -418,7 +606,9 @@ test('loading beyond the idle limit evicts the oldest untouched session and pres
   });
   const newest = await loadIdle();
 
-  await assert.rejects(f.service.reconcile(owner, oldest.sessionId), { code: 'DOCUMENT_EXPIRED' });
+  await assert.rejects(f.service.reconcile(owner, oldest.sessionId, next), {
+    code: 'DOCUMENT_EXPIRED',
+  });
   await assert.rejects(f.service.upload(owner, oldest.sessionId, next), {
     code: 'DOCUMENT_EXPIRED',
   });
@@ -428,35 +618,24 @@ test('loading beyond the idle limit evicts the oldest untouched session and pres
     });
   }
   f.recover();
-  assert.equal((await f.service.reconcile(owner, pending.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, pending.sessionId, next)).outcome, 'verified');
   assert.equal(f.writes.length, 1);
 });
 
-test('pruning and clearIdle preserve locked conflicts and pending reconciliations', async () => {
-  for (const [mode, outcome] of [
-    ['unknown', 'unknown'],
-    ['mismatch', 'conflict'],
-  ]) {
-    const f = fixture(mode);
-    const protectedDoc = await f.service.load(owner, tenant, id);
-    assert.equal((await f.service.upload(owner, protectedDoc.sessionId, next)).outcome, outcome);
-
-    let idle;
-    for (let i = 0; i < 33; i += 1) idle = await f.service.load(owner, tenant, `flowrp~${id}`);
-    f.service.clearIdle();
-    await assert.rejects(f.service.upload(owner, idle.sessionId, next), {
-      code: 'DOCUMENT_EXPIRED',
-    });
-    await assert.rejects(f.service.upload(owner, protectedDoc.sessionId, next), {
-      code: 'UPLOAD_PENDING',
-    });
-    f.recover();
-    assert.equal(
-      (await f.service.reconcile(owner, protectedDoc.sessionId)).outcome,
-      mode === 'unknown' ? 'verified' : 'conflict',
-    );
-    assert.equal(f.writes.length, 1);
-  }
+test('pruning and clearIdle preserve pending reconciliations', async () => {
+  const f = fixture('unknown');
+  const pending = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, pending.sessionId, next)).outcome, 'unknown');
+  let idle;
+  for (let i = 0; i < 33; i += 1) idle = await f.service.load(owner, tenant, `flowrp~${id}`);
+  f.service.clearIdle();
+  await assert.rejects(f.service.upload(owner, idle.sessionId, next), { code: 'DOCUMENT_EXPIRED' });
+  await assert.rejects(f.service.upload(owner, pending.sessionId, next), {
+    code: 'UPLOAD_PENDING',
+  });
+  f.recover();
+  assert.equal((await f.service.reconcile(owner, pending.sessionId, next)).outcome, 'verified');
+  assert.equal(f.writes.length, 1);
 });
 
 test('rejection stays unchanged and a mismatched read-back remains a conflict', async () => {
@@ -470,7 +649,7 @@ test('rejection stays unchanged and a mismatched read-back remains a conflict', 
     assert.equal(f.writes.length, 1);
     if (mode === 'mismatch')
       await assert.rejects(f.service.upload(owner, doc.sessionId, next), {
-        code: 'UPLOAD_PENDING',
+        code: 'REMOTE_DRIFT',
       });
   }
 });
@@ -550,7 +729,7 @@ test('a lost response and an unchanged immediate read remain unknown until expli
   const doc = await f.service.load(owner, tenant, id);
   assert.equal((await f.service.upload(owner, doc.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'UPLOAD_PENDING' });
-  assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'unchanged');
+  assert.equal((await f.service.reconcile(owner, doc.sessionId, next)).outcome, 'unchanged');
   assert.equal(f.writes.length, 1);
 });
 test('write session prevents auth mutation and releases the guard after failure', async () => {
@@ -627,7 +806,7 @@ test('real local HTTP load and upload routes preserve the write transaction and 
   }
 });
 
-test('real local HTTP trigger summary reads both Dataverse and Flow RP flows and exposes trigger facts', async (t) => {
+test('real local HTTP trigger summaries read Dataverse and Flow RP flows together and keep going past an unreadable one', async (t) => {
   const f = fixture();
   f.oldClient.properties.definition = {
     ...definition,
@@ -676,50 +855,153 @@ test('real local HTTP trigger summary reads both Dataverse and Flow RP flows and
     await new Promise((resolve) => server.close(resolve));
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const summary = (values = {}) => {
-    const query = new URLSearchParams({
-      account: owner,
-      environmentId: tenant,
-      flowId: id,
-      ...values,
-    });
-    return fetch(`${origin}${ROUTES.triggerSummary}?${query}`);
+  const summaries = (flowIds, account = owner) => {
+    const query = new URLSearchParams({ account, environmentId: tenant });
+    for (const flowId of flowIds) query.append('flowId', flowId);
+    return fetch(`${origin}${ROUTES.triggerSummaries}?${query}`);
   };
-  const response = await summary();
+  // Dataverse answers this one with another flow's row, so it cannot be trusted.
+  const unreadable = '33333333-3333-3333-3333-333333333333';
+  const response = await summaries([unreadable, id, `flowrp~${id}`]);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    triggers: [
-      { kind: 'recurrence' },
-      { kind: 'powerApps' },
-      { kind: 'connectorWebhook', connector: 'shared_sharepointonline', operationId: 'OnNewItem' },
-      { kind: 'unknown' },
-    ],
-  });
-  const flowRpResponse = await summary({ flowId: `flowrp~${id}` });
-  assert.equal(flowRpResponse.status, 200);
-  assert.deepEqual(await flowRpResponse.json(), {
-    triggers: [
+    summaries: [
+      { flowId: unreadable, triggers: null },
       {
-        kind: 'connectorWebhook',
-        connector: 'shared_microsoftforms',
-        operationId: 'CreateFormWebhook',
+        flowId: id,
+        triggers: [
+          { kind: 'recurrence' },
+          { kind: 'powerApps' },
+          {
+            kind: 'connectorWebhook',
+            connector: 'shared_sharepointonline',
+            operationId: 'OnNewItem',
+          },
+          { kind: 'unknown' },
+        ],
+      },
+      {
+        flowId: `flowrp~${id}`,
+        triggers: [
+          {
+            kind: 'connectorWebhook',
+            connector: 'shared_microsoftforms',
+            operationId: 'CreateFormWebhook',
+          },
+        ],
       },
     ],
   });
-  assert.equal((await summary({ flowId: 'flowrp~bad-id' })).status, 400);
-  assert.equal((await summary({ account: `${tenant}:other@example.test` })).status, 409);
-  assert.equal(f.reads.length, 2);
-  const upstream = new URL(f.reads[0]);
-  assert.equal(upstream.origin, 'https://company.crm.dynamics.com');
-  assert.equal(upstream.pathname, `/api/data/v9.2/workflows(${id})`);
-  const flowRpUpstream = new URL(f.reads[1]);
-  assert.equal(flowRpUpstream.hostname, 'api.flow.microsoft.com');
-  assert.equal(
-    flowRpUpstream.pathname,
-    `/providers/Microsoft.ProcessSimple/environments/${tenant}/flows/${id}`,
+  assert.equal((await summaries([id, 'flowrp~bad-id'])).status, 400);
+  assert.equal((await summaries([])).status, 400);
+  assert.equal((await summaries(Array(HTTP_LIMITS.triggerSummaryFlows + 1).fill(id))).status, 400);
+  assert.equal((await summaries([id], `${tenant}:other@example.test`)).status, 409);
+  assert.deepEqual(
+    f.reads.map((read) => new URL(read)).map((read) => `${read.origin}${read.pathname}`),
+    [
+      `https://company.crm.dynamics.com/api/data/v9.2/workflows(${unreadable})`,
+      `https://company.crm.dynamics.com/api/data/v9.2/workflows(${id})`,
+      `https://api.flow.microsoft.com/providers/Microsoft.ProcessSimple/environments/${tenant}/flows/${id}`,
+    ],
   );
   assert.equal(f.writes.length, 0);
   assert.equal(f.backups.length, 0);
+});
+
+test('a full trigger summary batch costs one session, reads a few flows at once and fails whole on a session error', async () => {
+  const flowIds = Array.from(
+    { length: HTTP_LIMITS.triggerSummaryFlows },
+    (_, index) => `44444444-4444-4444-4444-${String(index).padStart(12, '0')}`,
+  );
+  const commands = [];
+  let reads = 0;
+  let reading = 0;
+  let peak = 0;
+  let refused = '';
+  const session = createSession({
+    tenantId: tenant,
+    save: async () => {},
+    run: async (args) => {
+      commands.push(args[1]);
+      return args[1] === 'get-access-token'
+        ? {
+            accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
+          }
+        : { tenantId: tenant, user: { name: 'person@example.test' } };
+    },
+  });
+  const service = createDocuments({
+    session,
+    inventory: { environment: () => ({ url: 'https://company.crm.dynamics.com' }) },
+    reader: createReader(async (url) => {
+      reads += 1;
+      reading += 1;
+      peak = Math.max(peak, reading);
+      await new Promise((resolve) => setImmediate(resolve));
+      reading -= 1;
+      const workflowid = /\((.+)\)/.exec(url)[1];
+      if (workflowid === refused) return new Response(null, { status: 401 });
+      return Response.json({
+        workflowid,
+        clientdata: JSON.stringify({ properties: { definition: scheduled } }),
+        category: 5,
+        type: 1,
+        '@odata.etag': 'W/"1"',
+      });
+    }),
+    backup: async () => {},
+  });
+  const target = { account: owner, environmentId: tenant, flowIds };
+  assert.deepEqual(await service.triggerSummaries(target), {
+    summaries: flowIds.map((flowId) => ({ flowId, triggers: [{ kind: 'recurrence' }] })),
+  });
+  assert.deepEqual(commands, ['show', 'get-access-token', 'show']);
+  assert.ok(peak > 1 && peak <= 4, `${peak} reads at once`);
+
+  reads = 0;
+  refused = flowIds[1];
+  await assert.rejects(service.triggerSummaries(target), { code: 'AUTH_REQUIRED' });
+  assert.ok(reads < flowIds.length, `${reads} reads after the session was refused`);
+});
+
+test('backup listing reads ambiguous targets and skips canonical backups for other flows', async () => {
+  const target = { environment: tenant, workflowId: id };
+  const files = {
+    reordered: JSON.stringify({ ...target, provider: 'flowrp', definition }),
+    duplicate: JSON.stringify({ provider: 'flowrp', ...target, definition }).replace(
+      '"workflowId":',
+      '"workflowId":"other","workflowId":',
+    ),
+    other: JSON.stringify({ provider: 'flowrp', ...target, workflowId: tenant, definition }),
+    dataverse: JSON.stringify({
+      ...target,
+      etag: 'v1',
+      clientdata: { properties: { definition } },
+    }),
+  };
+  const reads = [];
+  const service = createDocuments({
+    session: fixture().session,
+    inventory: { environment: () => ({ url: 'https://company.crm.dynamics.com' }) },
+    backupStore: {
+      list: async () => Object.keys(files).map((id) => ({ id })),
+      head: async (id) => files[id],
+      read: async (id) => {
+        reads.push(id);
+        return files[id];
+      },
+    },
+  });
+  const result = await service.listBackups({
+    account: owner,
+    environmentId: tenant,
+    flowId: `flowrp~${id}`,
+  });
+  assert.deepEqual(
+    result.backups.map((entry) => entry.id),
+    ['reordered', 'duplicate'],
+  );
+  assert.deepEqual(reads, ['reordered', 'duplicate']);
 });
 
 test('real local HTTP backup routes list matching backups newest-first, reject cross-flow or traversal reads, and never mutate held sessions', async (t) => {
@@ -857,6 +1139,10 @@ test('real local HTTP backup routes list matching backups newest-first, reject c
     }),
   );
   await writeFile(path.join(missingDirectory, malformedFile), '{"not":"a-backup"}');
+  await writeFile(
+    path.join(missingDirectory, '1700000009998-damaged.json'),
+    '{"environment":"https://x\\q.example","workflowId":"x"}',
+  );
   await writeFile(path.join(missingDirectory, 'ignore.txt'), 'not json');
 
   const opened = await (

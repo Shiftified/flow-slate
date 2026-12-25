@@ -988,6 +988,25 @@ test('reviewPatch populates reachability for multi-action, deleted-writer, and T
     ['020_ReadStatus'],
   );
 
+  const retargeted = structuredClone(writerBefore.definition);
+  retargeted.actions['010_SetStatus'].inputs.name = 'Log';
+  const moved = structuredClone(writerBefore.definition);
+  delete moved.actions['010_SetStatus'];
+  moved.actions['040_After'] = {
+    type: 'Scope',
+    ...runAfter('030_Unrelated', 'Succeeded'),
+    actions: {
+      '010_SetStatus': { ...writerBefore.definition.actions['010_SetStatus'], runAfter: {} },
+    },
+  };
+  for (const after of [retargeted, moved]) {
+    const lostWriteReach = reviewPatch(writerBefore, analyzeFlow(after)).context.reachability;
+    assert.deepEqual(
+      lostWriteReach?.data.map((item) => item.name),
+      ['020_ReadStatus'],
+    );
+  }
+
   const termBase = analyzeFlow({
     actions: {
       '010_Work': compose('ok'),
