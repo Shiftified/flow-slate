@@ -29,10 +29,18 @@ $env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'
 $env:AZURE_LOGGING_ENABLE_LOG_FILE = 'false'
 $env:PYTHONIOENCODING = 'utf-8'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Download([string]$Uri, [string]$Destination) {
     Write-Host ($Messages.download -f $Uri)
-    try { Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Destination -TimeoutSec 180 } catch { throw $Messages.downloadFailed }
+    # Invoke-WebRequest reads [ ] in -OutFile as wildcards and accepts a cut-off body.
+    $Client = New-Object Net.WebClient
+    try {
+        $Client.Headers['User-Agent'] = 'FlowSlate'
+        $Client.DownloadFile($Uri, $Destination)
+        $Length = $Client.ResponseHeaders['Content-Length']
+        if ($Length -and (Get-Item -LiteralPath $Destination).Length -ne [long]$Length) { throw 'The download was cut off.' }
+    } catch { throw $Messages.downloadFailed } finally { $Client.Dispose() }
 }
 function Install-Node {
     $Name = "node-v$($Pins.node)-win-$Arch"
@@ -52,7 +60,7 @@ function Install-Node {
         if ($Line.Count -ne 1) { throw $Messages.nodeIntegrity }
         $Expected = [Regex]::Match($Line[0], $Pattern).Groups[1].Value
         if ((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash -ne $Expected) { throw $Messages.nodeIntegrity }
-        Expand-Archive -LiteralPath $Zip -DestinationPath (Join-Path $Temp 'expanded')
+        [IO.Compression.ZipFile]::ExtractToDirectory($Zip, (Join-Path $Temp 'expanded'))
         $Expanded = Join-Path (Join-Path $Temp 'expanded') $Name
         $PreviousErrorAction = $ErrorActionPreference
         try {
@@ -77,7 +85,7 @@ function Install-AzureCli {
         $Zip = Join-Path $Temp 'azure-cli.zip'
         Download "https://azcliprod.blob.core.windows.net/zip/azure-cli-$($Pins.azureCli)-x64.zip" $Zip
         $Expanded = Join-Path $Temp 'expanded'
-        Expand-Archive -LiteralPath $Zip -DestinationPath $Expanded
+        [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Expanded)
         $Launch = Join-Path $Expanded 'bin\az.cmd'
         if (-not (Test-Path -LiteralPath $Launch)) { throw $Messages.cliIntegrity }
         Write-Host $Messages.verify

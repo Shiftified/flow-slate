@@ -43,7 +43,8 @@ test('Windows ZIP checker restores inherited environment after a staged failure'
       [
         ...shellArgs,
         '-Command',
-        'Compress-Archive -LiteralPath $env:FLOWSLATE_FIXTURE_APP -DestinationPath $env:FLOWSLATE_FIXTURE_ZIP',
+        // PowerShell's progress display can wait for a minute without a console.
+        "$ProgressPreference = 'SilentlyContinue'; Compress-Archive -LiteralPath $env:FLOWSLATE_FIXTURE_APP -DestinationPath $env:FLOWSLATE_FIXTURE_ZIP",
       ],
       {
         env: {
@@ -59,6 +60,7 @@ test('Windows ZIP checker restores inherited environment after a staged failure'
     assert.equal(compressed.status, 0, compressed.stderr);
     const harness = path.join(directory, 'harness.ps1');
     const script = `
+$global:ProgressPreference = 'SilentlyContinue'
 [Environment]::SetEnvironmentVariable('AZURE_CONFIG_DIR', $null, 'Process')
 [Environment]::SetEnvironmentVariable('FLOWSLATE_AZ_ARGS', $null, 'Process')
 [Environment]::SetEnvironmentVariable('FLOWSLATE_PORT', $null, 'Process')
