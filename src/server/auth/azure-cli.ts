@@ -63,6 +63,7 @@ export function createCli(root: string, env = process.env): RunCli {
       );
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
+        if (tooLarge) return;
         if (text.length + chunk.length > 2 * 1024 * 1024) {
           tooLarge = true;
           stopTree(child);

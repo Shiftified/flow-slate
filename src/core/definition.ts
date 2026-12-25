@@ -153,11 +153,15 @@ export function readBackupTarget(head: string): BackupTarget | null {
       head,
     );
   if (!match) return null;
-  return {
-    provider: match[1] ? 'flowrp' : 'dataverse',
-    environment: JSON.parse(match[2] as string),
-    workflowId: JSON.parse(match[3] as string),
-  };
+  try {
+    return {
+      provider: match[1] ? 'flowrp' : 'dataverse',
+      environment: JSON.parse(match[2] as string),
+      workflowId: JSON.parse(match[3] as string),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function readImportedDefinition(text: string): ImportedDefinitionResult {

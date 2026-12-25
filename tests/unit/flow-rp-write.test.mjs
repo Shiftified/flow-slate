@@ -542,6 +542,23 @@ test('a lost response stays pending with an old read-back through restart until 
   assert.equal((await afterVerification.open()).pendingText, null);
 });
 
+test('tabs restored together after a restart each learn that the write was saved', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  f.respond('delayed');
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  f.finishDelayed();
+  const restarted = await f.connect(attempts());
+  const tabs = await Promise.all([restarted.open(), restarted.open()]);
+  for (const tab of tabs) {
+    assert.equal(tab.pendingText, next);
+    assert.equal((await restarted.reconcile(tab)).outcome, 'verified');
+  }
+  assert.equal((await restarted.open()).pendingText, null);
+  assert.equal(f.patches.length, 1);
+});
+
 test('explicit acknowledgement of the unchanged remote permits a new user-initiated save', async (t) => {
   const f = cloud();
   const attempts = await attemptDirectory(t);

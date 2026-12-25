@@ -127,6 +127,9 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     writes,
     backups,
     oldClient,
+    respond: (value) => {
+      mode = value;
+    },
     failTokens: () => {
       tokenFailure = true;
     },
@@ -403,7 +406,7 @@ test('another editor or reopening the same flow cannot bypass an unresolved writ
   assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, second.sessionId, next), { code: 'UPLOAD_PENDING' });
   const reopened = await f.service.load(owner, tenant, id);
-  assert.equal(reopened.sessionId, first.sessionId);
+  assert.notEqual(reopened.sessionId, first.sessionId);
   assert.equal(reopened.pendingText, next);
   assert.deepEqual(JSON.parse(reopened.text), definition);
   f.recover();
@@ -433,12 +436,49 @@ test('checking again after a verified save reports the save until another upload
   assert.equal(f.writes.length, 1);
 });
 
-test('tabs sharing an unresolved write stop sharing a drift baseline once it is verified', async () => {
+test('a lost write that never landed leaves each tab its own drift baseline', async () => {
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  for (const checksFirst of [true, false]) {
+    const f = fixture('lostUnchanged');
+    const first = await f.service.load(owner, tenant, id);
+    assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
+    const reopened = await f.service.load(owner, tenant, id);
+    assert.equal(reopened.pendingText, next);
+    assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'unchanged');
+    if (checksFirst)
+      assert.equal((await f.service.reconcile(owner, reopened.sessionId)).outcome, 'unchanged');
+    f.respond('success');
+    assert.equal((await f.service.upload(owner, first.sessionId, later)).outcome, 'verified');
+    if (checksFirst)
+      await assert.rejects(f.service.upload(owner, reopened.sessionId, next), {
+        code: 'REMOTE_DRIFT',
+      });
+    else
+      assert.deepEqual(await f.service.reconcile(owner, reopened.sessionId), {
+        outcome: 'conflict',
+        document: null,
+      });
+    assert.equal(f.writes.length, 2);
+  }
+});
+
+test('a finished save is reported even while another tab has an unresolved write', async () => {
+  const f = fixture();
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'verified');
+  const second = await f.service.load(owner, tenant, id);
+  f.respond('lostUnchanged');
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  assert.equal((await f.service.upload(owner, second.sessionId, later)).outcome, 'unknown');
+  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, second.sessionId)).outcome, 'unchanged');
+});
+
+test('tabs reopening an unresolved write stop sharing a drift baseline once it is verified', async () => {
   const f = fixture('unknown');
   const first = await f.service.load(owner, tenant, id);
   assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
   const reopened = await f.service.load(owner, tenant, id);
-  assert.equal(reopened.sessionId, first.sessionId);
   f.recover();
   const settled = await f.service.reconcile(owner, reopened.sessionId);
   assert.equal(settled.outcome, 'verified');
@@ -979,6 +1019,10 @@ test('real local HTTP backup routes list matching backups newest-first, reject c
     }),
   );
   await writeFile(path.join(missingDirectory, malformedFile), '{"not":"a-backup"}');
+  await writeFile(
+    path.join(missingDirectory, '1700000009998-damaged.json'),
+    '{"environment":"https://x\\q.example","workflowId":"x"}',
+  );
   await writeFile(path.join(missingDirectory, 'ignore.txt'), 'not json');
 
   const opened = await (

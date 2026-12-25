@@ -82,6 +82,14 @@ function withConnectionReferences(
 ): FlowDocument {
   return { ...document, connectionReferences };
 }
+/** One write. Tabs that reopen it share this object, but never a session or a baseline. */
+type Attempt = {
+  text: string;
+  base: { remote: Remote } | { before: FlowRpAttempt['before'] };
+  rejection: UploadRejection | null;
+  /** The remote result is still unknown, so no tab may write this flow. */
+  open: boolean;
+};
 type Held = {
   owner: string;
   environment: string;
@@ -95,11 +103,11 @@ type Held = {
     before: FlowRpAttempt['before'];
   };
   document: FlowDocument;
-  pending: { text: string; rejection: UploadRejection | null } | null;
+  /** What this tab sent, or reopened as its draft. Its result is judged by this text alone. */
+  attempt: Attempt | null;
   locked: boolean;
-  lastUpload: 'none' | 'sent' | 'saved';
   /** The session this one replaced after a verified save. */
-  previous?: string;
+  previous: string | null;
 };
 
 export function createDocuments({
@@ -120,7 +128,27 @@ export function createDocuments({
   flowRpAttempts?: ReturnType<typeof localFlowRpAttempts>;
 }) {
   const held = new Map<string, Held>();
-  const isIdle = (item: Held) => item.pending === null && !item.locked;
+  const isIdle = (item: Held) => !item.attempt?.open && !item.locked;
+  const sameFlow = (a: Held, b: Held) =>
+    a.flowRp
+      ? a.flowRp.key === b.flowRp?.key
+      : a.workflowId !== null &&
+        a.workflowId === b.workflowId &&
+        a.owner === b.owner &&
+        a.environment === b.environment;
+  /** The same flow and write for another tab, with a session and baseline of its own. */
+  const fork = (item: Held, changes?: Partial<Held>): Held => ({
+    ...item,
+    ...(item.flowRp ? { flowRp: { ...item.flowRp } } : {}),
+    document: { ...item.document, sessionId: randomUUID() },
+    previous: null,
+    ...changes,
+  });
+  function openAttempt(item: Held): Attempt | null {
+    for (const other of held.values())
+      if (other.attempt?.open && sameFlow(item, other)) return other.attempt;
+    return null;
+  }
   function touch(id: string, item: Held) {
     held.delete(id);
     held.set(id, item);
@@ -363,10 +391,10 @@ export function createDocuments({
     id: string,
   ): Promise<Held> {
     const key = JSON.stringify([context.owner, environmentId, id]);
-    const heldAttempt = [...held.values()].find(
-      (item) => item.flowRp?.key === key && item.pending !== null,
+    const pending = [...held.values()].find(
+      (item) => item.flowRp?.key === key && item.attempt?.open,
     );
-    if (heldAttempt) return heldAttempt;
+    if (pending) return fork(pending);
     const attempt = await flowRpAttempts?.read(key);
     const [detail, listed] = await Promise.all([
       readFlowRp(reader, context, rpEnvironmentId, id).catch((error) => {
@@ -425,9 +453,11 @@ export function createDocuments({
       baseline: null,
       flowRp: { key, environmentId, rpEnvironmentId, id, before },
       document,
-      pending: attempt ? { text: attempt.submitted, rejection: null } : null,
+      attempt: attempt
+        ? { text: attempt.submitted, base: { before }, rejection: null, open: true }
+        : null,
       locked: attempt != null,
-      lastUpload: 'none',
+      previous: null,
     };
   }
   async function load(
@@ -450,9 +480,9 @@ export function createDocuments({
           item.owner === context.owner &&
           item.environment === environment.url &&
           item.workflowId === id &&
-          item.pending !== null,
+          item.attempt?.open,
       );
-      if (pending) return pending;
+      if (pending) return fork(pending);
       const remote = await read(environment.url, id, context);
       const document: FlowDocument = {
         sessionId: randomUUID(),
@@ -470,9 +500,9 @@ export function createDocuments({
         workflowId: id,
         baseline: remote,
         document,
-        pending: null,
+        attempt: null,
         locked: false,
-        lastUpload: 'none',
+        previous: null,
       };
       return item;
     });
@@ -481,7 +511,7 @@ export function createDocuments({
     return result.document;
   }
   function unconfirmed(item: Held): UploadResult {
-    const reason = item.pending?.rejection;
+    const reason = item.attempt?.open ? item.attempt.rejection : null;
     return {
       outcome: 'unknown',
       document: null,
@@ -500,21 +530,29 @@ export function createDocuments({
       return unconfirmed(item);
     }
     const stored = current.clientData.properties.definition;
-    const unchanged =
-      item.baseline?.etag === current.etag &&
-      structurallyEqual(item.baseline.clientData.properties.definition, stored);
-    const pending = item.pending?.text ?? null;
-    const match =
-      pending === null ? 'different' : compareReadBackDefinition(JSON.parse(pending), stored);
-    if (
-      pending !== null &&
-      (match === 'exact' || (match === 'service-supplemented' && !unchanged))
-    ) {
+    const isBase = (base: Remote | null) =>
+      base?.etag === current.etag &&
+      structurallyEqual(base.clientData.properties.definition, stored);
+    const untouched = ({ base }: Attempt) => 'remote' in base && isBase(base.remote);
+    const landed = (attempt: Attempt) => {
+      const match = compareReadBackDefinition(JSON.parse(attempt.text), stored);
+      // A supplement that was already stored before the write proves nothing.
+      return match === 'exact' || (match === 'service-supplemented' && !untouched(attempt))
+        ? match
+        : null;
+    };
+    const saved = item.attempt && landed(item.attempt);
+    const open = openAttempt(item);
+    if (open) {
+      if (confirmUnchanged || landed(open) || !untouched(open)) open.open = false;
+      else if (!saved) return { outcome: 'unknown', document: null };
+    }
+    if (item.attempt && saved) {
       item.baseline = current;
       item.document = withConnectionReferences(
         {
           ...item.document,
-          text: match === 'service-supplemented' ? pending : current.text,
+          text: saved === 'service-supplemented' ? item.attempt.text : current.text,
           pendingText: null,
           name: current.name,
           state: current.state,
@@ -523,26 +561,16 @@ export function createDocuments({
         },
         current.connectionReferences,
       );
-      item.pending = null;
       item.locked = false;
-      item.lastUpload = 'saved';
       pruneHeld();
       return { outcome: 'verified', document: item.document };
     }
-    if (unchanged) {
-      if (pending === null && item.lastUpload === 'saved')
-        return { outcome: 'verified', document: item.document };
-      if (!confirmUnchanged) return { outcome: 'unknown', document: null };
-      const rejection = item.pending?.rejection;
-      item.pending = null;
-      item.locked = false;
-      item.document = { ...item.document, pendingText: null };
-      pruneHeld();
-      return { outcome: 'unchanged', document: null, ...(rejection ? { rejection } : {}) };
-    }
-    item.pending = null;
     item.document = { ...item.document, pendingText: null };
-    return { outcome: 'conflict', document: null };
+    if (!isBase(item.baseline)) return { outcome: 'conflict', document: null };
+    item.locked = false;
+    pruneHeld();
+    const rejection = item.attempt?.rejection;
+    return { outcome: 'unchanged', document: null, ...(rejection ? { rejection } : {}) };
   }
   function sameFlowRp(a: FlowRpAttempt['before'], b: FlowRpAttempt['before']) {
     return (
@@ -557,10 +585,8 @@ export function createDocuments({
   ): Promise<UploadResult> {
     const target = item.flowRp;
     if (!target || !flowRpAttempts) throw new AppError('FLOW_WRITE_PROTECTED', 409);
-    const attempt = await flowRpAttempts.read(target.key).catch(() => undefined);
-    if (attempt === undefined) return { outcome: 'unknown', document: null };
-    if (!attempt && item.lastUpload !== 'saved')
-      return { outcome: item.locked ? 'conflict' : 'unchanged', document: null };
+    const saved = await flowRpAttempts.read(target.key).catch(() => undefined);
+    if (saved === undefined) return { outcome: 'unknown', document: null };
     let current: Awaited<ReturnType<typeof readFlowRp>>;
     try {
       current = await readFlowRp(reader, context, target.rpEnvironmentId, target.id);
@@ -568,29 +594,41 @@ export function createDocuments({
     } catch {
       return unconfirmed(item);
     }
-    if (!attempt)
-      return sameFlowRp(target.before, current)
-        ? { outcome: 'verified', document: item.document }
-        : { outcome: 'conflict', document: null };
-    const submitted = readDefinition(attempt.submitted);
-    if (!submitted.ok || !current.validReferences) return { outcome: 'unknown', document: null };
-    const unchanged = sameFlowRp(attempt.before, current);
-    const rejection = item.pending?.text === attempt.submitted ? item.pending.rejection : null;
-    if (unchanged && !confirmUnchanged && !rejection) return { outcome: 'unknown', document: null };
-    const verified =
-      !unchanged &&
-      structurallyEqual(attempt.before.connectionReferences, current.connectionReferences) &&
-      compareReadBackDefinition(
+    if (!current.validReferences) return { outcome: 'unknown', document: null };
+    const landed = (text: string, before: FlowRpAttempt['before']) => {
+      const submitted = readDefinition(text);
+      if (
+        !submitted.ok ||
+        !structurallyEqual(before.connectionReferences, current.connectionReferences)
+      )
+        return false;
+      const match = compareReadBackDefinition(
         flowRpDesignDefinition(submitted.definition),
         flowRpDesignDefinition(current.definition),
-      ) !== 'different';
-    try {
-      await flowRpAttempts.clear(target.key);
-    } catch {
-      return unconfirmed(item);
+      );
+      return match === 'exact' || (match !== 'different' && !sameFlowRp(before, current));
+    };
+    const { attempt } = item;
+    const verified =
+      attempt !== null && 'before' in attempt.base && landed(attempt.text, attempt.base.before);
+    if (saved) {
+      const open = openAttempt(item);
+      const refused = open?.text === saved.submitted && open.rejection !== null;
+      const kept = !landed(saved.submitted, saved.before) && sameFlowRp(saved.before, current);
+      if (!kept || confirmUnchanged || refused) {
+        try {
+          await flowRpAttempts.clear(target.key);
+        } catch {
+          return unconfirmed(item);
+        }
+        // Overlapping loads after a restart each read the same saved attempt.
+        for (const other of held.values())
+          if (other.attempt && sameFlow(item, other)) other.attempt.open = false;
+      } else if (!verified) return { outcome: 'unknown', document: null };
     }
-    item.pending = null;
+    if (attempt) attempt.open = false;
     if (verified) {
+      const submitted = readDefinition(attempt.text);
       target.before = current;
       item.document = withConnectionReferences(
         {
@@ -598,24 +636,24 @@ export function createDocuments({
           name: current.name,
           state: current.state,
           modifiedOn: current.modifiedOn,
-          text: attempt.submitted,
+          text: attempt.text,
           pendingText: null,
         },
-        summarizeConnectionReferences(current.connectionReferences, submitted.definition),
+        summarizeConnectionReferences(
+          current.connectionReferences,
+          submitted.ok ? submitted.definition : undefined,
+        ),
       );
       item.locked = false;
-      item.lastUpload = 'saved';
       pruneHeld();
       return { outcome: 'verified', document: item.document };
     }
     item.document = { ...item.document, pendingText: null };
-    item.locked = !unchanged;
-    if (unchanged) pruneHeld();
-    return {
-      outcome: unchanged ? 'unchanged' : 'conflict',
-      document: null,
-      ...(unchanged && rejection ? { rejection } : {}),
-    };
+    if (!sameFlowRp(target.before, current)) return { outcome: 'conflict', document: null };
+    item.locked = false;
+    pruneHeld();
+    const rejection = attempt?.rejection;
+    return { outcome: 'unchanged', document: null, ...(rejection ? { rejection } : {}) };
   }
   async function uploadFlowRp(
     item: Held,
@@ -647,7 +685,12 @@ export function createDocuments({
         },
         summarizeConnectionReferences(current.connectionReferences, parsed.definition),
       );
-      item.lastUpload = 'saved';
+      item.attempt = {
+        text: parsed.text,
+        base: { before: target.before },
+        rejection: null,
+        open: false,
+      };
       return { outcome: 'verified', document: item.document };
     }
     await backup({
@@ -663,20 +706,18 @@ export function createDocuments({
     if (!sameFlowRp(current, final)) throw new AppError('REMOTE_DRIFT', 409);
     const bearer = await context.token(flowRpResource);
     await context.assertCurrent();
-    await flowRpAttempts.save(target.key, {
-      before: {
-        name: final.name,
-        text: final.text,
-        connectionReferences: final.connectionReferences,
-      },
-      submitted: parsed.text,
-    });
-    item.pending = { text: parsed.text, rejection: null };
-    item.lastUpload = 'sent';
+    const before = {
+      name: final.name,
+      text: final.text,
+      connectionReferences: final.connectionReferences,
+    };
+    await flowRpAttempts.save(target.key, { before, submitted: parsed.text });
+    const attempt: Attempt = { text: parsed.text, base: { before }, rejection: null, open: true };
+    item.attempt = attempt;
     item.locked = true;
     item.document = { ...item.document, pendingText: parsed.text };
     touch(item.document.sessionId, item);
-    item.pending.rejection = await writeFlowRp(
+    attempt.rejection = await writeFlowRp(
       fetchImpl,
       bearer,
       target.rpEnvironmentId,
@@ -686,22 +727,15 @@ export function createDocuments({
     );
     return observeFlowRp(item, context, false);
   }
-  // Tabs that reopened a pending write share its session. Each one that learns
-  // of the save continues in its own, or a later save in one tab would move the
-  // baseline that protects the others.
+  // The caller continues in a new session. If the reply is lost, the old one still
+  // answers for the text it sent and never for an upload that did not arrive.
   function deliver(item: Held, result: UploadResult): UploadResult {
     if (result.outcome !== 'verified') return result;
-    const document = { ...item.document, sessionId: randomUUID() };
-    if (item.previous) held.delete(item.previous);
-    held.set(document.sessionId, {
-      ...item,
-      ...(item.flowRp ? { flowRp: { ...item.flowRp } } : {}),
-      document,
-      lastUpload: 'none',
-      previous: item.document.sessionId,
-    });
+    const next = fork(item, { attempt: null, previous: item.document.sessionId });
+    if (item.previous !== null) held.delete(item.previous);
+    held.set(next.document.sessionId, next);
     pruneHeld();
-    return { outcome: 'verified', document };
+    return { outcome: 'verified', document: next.document };
   }
   async function upload(account: string, id: string, text: string): Promise<UploadResult> {
     try {
@@ -711,7 +745,7 @@ export function createDocuments({
       if (
         error instanceof AppError &&
         error.code === 'CLI_FAILED' &&
-        held.get(id)?.lastUpload === 'none'
+        held.get(id)?.attempt === null
       )
         throw new AppError('AUTH_REQUIRED', 401);
       throw error;
@@ -721,24 +755,13 @@ export function createDocuments({
     const parsed = readDefinition(text);
     if (!parsed.ok) throw new AppError('DOCUMENT_INVALID');
     const item = held.get(id);
-    if (item && item.pending === null) item.lastUpload = 'none';
+    if (item && !item.attempt?.open) item.attempt = null;
     return session.withSession(async (context) => {
       const item = get(id, account, context);
       if (item.flowRp) return deliver(item, await uploadFlowRp(item, context, parsed));
       if (!item.workflowId || !item.baseline || item.document.capability !== 'writable')
         throw new AppError('FLOW_WRITE_PROTECTED', 409);
-      if (
-        item.locked ||
-        [...held.values()].some(
-          (other) =>
-            other !== item &&
-            other.owner === item.owner &&
-            other.environment === item.environment &&
-            other.workflowId === item.workflowId &&
-            other.pending !== null,
-        )
-      )
-        throw new AppError('UPLOAD_PENDING', 409);
+      if (item.locked || openAttempt(item)) throw new AppError('UPLOAD_PENDING', 409);
       const current = await read(item.environment, item.workflowId, context);
       if (
         current.etag !== item.baseline.etag ||
@@ -756,8 +779,8 @@ export function createDocuments({
       clientData.properties.definition = parsed.definition;
       const bearer = await context.token(item.environment);
       await context.assertCurrent();
-      item.pending = { text, rejection: null };
-      item.lastUpload = 'sent';
+      const attempt: Attempt = { text, base: { remote: current }, rejection: null, open: true };
+      item.attempt = attempt;
       item.document = { ...item.document, pendingText: text };
       item.locked = true;
       touch(id, item);
@@ -777,37 +800,22 @@ export function createDocuments({
           },
           body: JSON.stringify({ clientdata: JSON.stringify(clientData) }),
         });
-        item.pending.rejection = await readUploadRejection(response, parsed.definition);
+        attempt.rejection = await readUploadRejection(response, parsed.definition);
       } catch {
         // The result is classified only by fresh remote evidence below.
         return deliver(item, await observe(item, context, false));
       }
-      return deliver(item, await observe(item, context, item.pending.rejection !== null));
+      return deliver(item, await observe(item, context, attempt.rejection !== null));
     }, true);
   }
   const reconcile = (account: string, id: string, acknowledgeUnchanged = false) =>
     session.withSession(async (context) => {
       const item = get(id, account, context);
       if (!item.flowRp && !item.workflowId) throw new AppError('FLOW_WRITE_PROTECTED', 409);
-      const pending = [...held.values()].find(
-        (other) =>
-          other.pending !== null &&
-          (item.flowRp
-            ? other.flowRp?.key === item.flowRp.key
-            : other.owner === item.owner &&
-              other.environment === item.environment &&
-              other.workflowId === item.workflowId),
-      );
       const result = item.flowRp
-        ? await observeFlowRp(pending ?? item, context, acknowledgeUnchanged)
-        : await observe(pending ?? item, context);
-      if (!pending || pending === item) return deliver(item, result);
-      // The write came from another editor. Neither its rejection nor its saved
-      // document describes this draft, and adopting its base would hide that edit.
-      return {
-        outcome: result.outcome === 'verified' ? 'conflict' : result.outcome,
-        document: null,
-      };
+        ? await observeFlowRp(item, context, acknowledgeUnchanged)
+        : await observe(item, context);
+      return deliver(item, result);
     }, true);
   return {
     load,
