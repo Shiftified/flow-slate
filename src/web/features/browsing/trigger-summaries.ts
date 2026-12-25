@@ -1,11 +1,34 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { type RefObject, useEffect, useReducer } from 'react';
+import { type RefObject, useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { Flow } from '../../../contracts/browsing.js';
 import { api } from '../../api/client.js';
 
 const concurrentReads = 2;
 let running = 0;
 const schedulers = new Set<() => void>();
+// Each row watches its own label, so one arriving label redraws one row.
+const watchers = new Map<string, Set<() => void>>();
+
+export function useTriggerSummary(account: string, environmentId: string, flow: Flow) {
+  const client = useQueryClient();
+  const key = summaryKey(account, environmentId, flow);
+  const id = JSON.stringify(key);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const watching = watchers.get(id) ?? new Set();
+      watchers.set(id, watching.add(notify));
+      return () => {
+        watching.delete(notify);
+        if (!watching.size && watchers.get(id) === watching) watchers.delete(id);
+      };
+    },
+    [id],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => client.getQueryData<Awaited<ReturnType<typeof api.triggerSummary>>>(key)?.triggers,
+  );
+}
 
 export function useTriggerSummaries(
   list: RefObject<HTMLDivElement | null>,
@@ -14,7 +37,6 @@ export function useTriggerSummaries(
   account: string,
 ) {
   const client = useQueryClient();
-  const [, redraw] = useReducer((revision: number) => revision + 1, 0);
 
   useEffect(() => {
     const root = list.current;
@@ -49,15 +71,12 @@ export function useTriggerSummaries(
         });
         void Promise.allSettled([request, cached]).then(() => {
           running -= 1;
+          for (const notify of watchers.get(JSON.stringify(key)) ?? []) notify();
           for (const schedule of schedulers) schedule();
         });
       }
     }
-    const resume = () => {
-      redraw();
-      pump();
-    };
-    schedulers.add(resume);
+    schedulers.add(pump);
     const observer = new IntersectionObserver(
       (entries) => {
         if (!active) return;
@@ -78,24 +97,16 @@ export function useTriggerSummaries(
     return () => {
       active = false;
       observer.disconnect();
-      schedulers.delete(resume);
+      schedulers.delete(pump);
     };
   }, [account, client, environmentId, flows, list]);
 
-  return {
-    summary: (flow: Flow) =>
-      environmentId
-        ? client.getQueryData<Awaited<ReturnType<typeof api.triggerSummary>>>(
-            summaryKey(account, environmentId, flow),
-          )?.triggers
-        : undefined,
-    retryFailed: () => {
-      client.removeQueries({
-        queryKey: ['triggerSummary', account, environmentId],
-        predicate: (query) => query.state.status === 'error',
-      });
-      for (const schedule of schedulers) schedule();
-    },
+  return function retryFailed() {
+    client.removeQueries({
+      queryKey: ['triggerSummary', account, environmentId],
+      predicate: (query) => query.state.status === 'error',
+    });
+    for (const schedule of schedulers) schedule();
   };
 }
 

@@ -23,7 +23,7 @@ import {
   FLOW_SORTS,
   type FlowSort,
 } from './query.js';
-import { useTriggerSummaries } from './trigger-summaries.js';
+import { useTriggerSummaries, useTriggerSummary } from './trigger-summaries.js';
 
 type IconName = ComponentProps<typeof Icon>['name'];
 
@@ -280,12 +280,7 @@ export function Browsing({ account }: { account: Account }) {
   const busy = refreshing || environments.isFetching || Boolean(environment && flows.isFetching);
   const error =
     environmentId && environment && !environments.error ? flows.error : environments.error;
-  const { summary, retryFailed } = useTriggerSummaries(
-    list,
-    result.visible,
-    environment?.id,
-    owner,
-  );
+  const retryFailedSummaries = useTriggerSummaries(list, result.visible, environment?.id, owner);
   const formats = useMemo(
     () => ({
       date: new Intl.DateTimeFormat(i18n.language, { calendar: 'gregory', dateStyle: 'medium' }),
@@ -353,7 +348,7 @@ export function Browsing({ account }: { account: Account }) {
       )
         return;
       await queryClient.invalidateQueries({ queryKey: ['flows', owner, environmentId] });
-      retryFailed();
+      retryFailedSummaries();
       await queryClient.invalidateQueries({ queryKey: ['metadata', owner, environmentId] });
     } finally {
       setRefreshing(false);
@@ -598,10 +593,6 @@ export function Browsing({ account }: { account: Account }) {
                 {environment
                   ? result.visible.map((flow, index) => {
                       const target = `/environments/${encodeURIComponent(environment.id)}/flows/${encodeURIComponent(flow.id)}`;
-                      const facts = summary(flow);
-                      const hasTriggerFacts = Boolean(
-                        facts?.some((fact) => fact.kind !== 'unknown'),
-                      );
                       const ownerDisplay =
                         flow.owner ||
                         (mine(flow) ? profile.data?.displayName || account.name : '—');
@@ -627,7 +618,8 @@ export function Browsing({ account }: { account: Account }) {
                             viewTransition={shell.viewTransition}
                             aria-labelledby={[
                               `${rowIds}-flow-${index}-title`,
-                              hasTriggerFacts ? `${rowIds}-flow-${index}-trigger` : '',
+                              // Absent until the label arrives. Missing IDs are skipped.
+                              `${rowIds}-flow-${index}-trigger`,
                               `${rowIds}-flow-${index}-owner`,
                               `${rowIds}-flow-${index}-modified`,
                               flow.modifiedBy ? `${rowIds}-flow-${index}-modified-by` : '',
@@ -692,7 +684,9 @@ export function Browsing({ account }: { account: Account }) {
                               id={`${rowIds}-flow-${index}-details`}
                             >
                               <TriggerMetadata
-                                facts={facts}
+                                account={owner}
+                                environmentId={environment.id}
+                                flow={flow}
                                 valueId={`${rowIds}-flow-${index}-trigger`}
                               />{' '}
                               <div>
@@ -873,13 +867,18 @@ export function Browsing({ account }: { account: Account }) {
 }
 
 function TriggerMetadata({
-  facts,
+  account,
+  environmentId,
+  flow,
   valueId,
 }: {
-  facts: ReturnType<ReturnType<typeof useTriggerSummaries>['summary']>;
+  account: string;
+  environmentId: string;
+  flow: Flow;
   valueId: string;
 }) {
   const { t } = useTranslation();
+  const facts = useTriggerSummary(account, environmentId, flow);
   const kinds = facts?.map((fact) => fact.kind).filter((kind) => kind !== 'unknown') ?? [];
   const ready = kinds.length > 0;
   const names = [...new Set(kinds.map((kind) => t(`browse.trigger.${kind}`)))];

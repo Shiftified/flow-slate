@@ -785,6 +785,35 @@ test('formatting-only edits are protected from discard without enabling an uploa
   expect(f.writes).toEqual([]);
 });
 
+test('a pasted or bookmarked FlowSlate link asks before leaving unsaved edits', async ({
+  page,
+}) => {
+  await fixture(page);
+  await edit(page, JSON.stringify({ ...initial, actions: {} }));
+  const flowUrl = page.url();
+  const dialog = page.locator('dialog.leave-dialog');
+  const paste = () =>
+    page.evaluate((path) => {
+      window.location.hash = path;
+    }, `#/environments/${tenant}`);
+  await paste();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button').first().click();
+  await expect(dialog).toBeHidden();
+  expect(page.url()).toBe(flowUrl);
+  expect(JSON.parse(await exported(page)).actions).toEqual({});
+
+  await paste();
+  await dialog.getByRole('button').last().click();
+  await expect(page).toHaveURL(new RegExp(`#/environments/${tenant}$`));
+  // Back after a pasted link is guarded like any other step.
+  await page.goBack();
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  await edit(page, JSON.stringify({ ...initial, actions: {} }));
+  await page.goForward();
+  await expect(dialog).toBeVisible();
+});
+
 test('dirty navigation can be canceled and unknown upload is reconciled without retry', async ({
   page,
 }) => {
