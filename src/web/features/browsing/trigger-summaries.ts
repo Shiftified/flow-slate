@@ -82,12 +82,21 @@ export function useTriggerSummaries(
     };
   }, [account, client, environmentId, flows, list]);
 
-  return (flow: Flow) =>
-    environmentId
-      ? client.getQueryData<Awaited<ReturnType<typeof api.triggerSummary>>>(
-          summaryKey(account, environmentId, flow),
-        )?.triggers
-      : undefined;
+  return {
+    summary: (flow: Flow) =>
+      environmentId
+        ? client.getQueryData<Awaited<ReturnType<typeof api.triggerSummary>>>(
+            summaryKey(account, environmentId, flow),
+          )?.triggers
+        : undefined,
+    retryFailed: () => {
+      client.removeQueries({
+        queryKey: ['triggerSummary', account, environmentId],
+        predicate: (query) => query.state.status === 'error',
+      });
+      for (const schedule of schedulers) schedule();
+    },
+  };
 }
 
 function summaryKey(account: string, environmentId: string, flow: Flow) {

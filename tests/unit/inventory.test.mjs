@@ -945,6 +945,8 @@ test('Default environment keeps its Default- prefix for Flow RP and falls back o
       1,
       'resolved Flow RP environment ID should be reused on repeat reads',
     );
+    // Opening another tab or refreshing reads the environments again.
+    await candidateFixture.inventory.environments(owner);
     assert.equal(
       candidateFixture.inventory.flowRpEnvironmentId(bareEnvId, owner),
       mode === 'tenant-fallback' ? `Default-${tenant}` : bareEnvId,

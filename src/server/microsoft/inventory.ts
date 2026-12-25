@@ -254,7 +254,10 @@ export function createInventory(session: SessionService, reader: Reader) {
       owner: result.owner,
       creatorIds: result.creatorIds,
       environmentTenantIds: result.environmentTenantIds,
-      flowRpEnvironmentIds: new Map(),
+      // Opening another tab reads the environments again. What a flow list
+      // taught about this account still holds.
+      flowRpEnvironmentIds:
+        registered.owner === result.owner ? registered.flowRpEnvironmentIds : new Map(),
       environments: new Map(result.environments.map((item) => [item.id, item])),
     };
     return { environments: result.environments, excluded: result.excluded };
@@ -289,13 +292,12 @@ export function createInventory(session: SessionService, reader: Reader) {
         throw new AppError('ENVIRONMENT_UNKNOWN');
       const resolveFlowRp = async () => {
         const known = registration.flowRpEnvironmentIds.get(environment.id);
-        const candidates = known
-          ? [known]
-          : flowRpEnvironmentCandidates({
-              id: environment.id,
-              type: environment.type,
-              tenantId: registration.environmentTenantIds.get(environment.id),
-            });
+        const guesses = flowRpEnvironmentCandidates({
+          id: environment.id,
+          type: environment.type,
+          tenantId: registration.environmentTenantIds.get(environment.id),
+        });
+        const candidates = [...new Set(known ? [known, ...guesses] : guesses)];
         for (const candidate of candidates) {
           try {
             const rows = await listFlowRp(reader, context, candidate);

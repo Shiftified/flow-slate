@@ -273,6 +273,23 @@ test('search composes recovered people and solution metadata with filters and so
   ]);
 });
 
+test('search matches the text a user sees across width and composition forms', () => {
+  for (const [name, search] of [
+    ['2026年度 経費申請', '２０２６'],
+    ['2026年度 経費申請', '経費申請　'],
+    ['経費 申請', '経費　申請'],
+    ['ﾌﾛｰ承認', 'フロー'],
+    ['คำขอ', 'คำขอ'.normalize('NFKD')],
+  ]) {
+    assert.deepEqual(ids(evaluate([flow(1, { name }), flow(2)], { search }, { locale: 'ja' })), [
+      'flow-1',
+    ]);
+    const environment = { id: 'x', name, type: 'Production', url: 'https://x.crm7.dynamics.com' };
+    const filters = { search, type: '', region: '', favoritesOnly: false };
+    assert.equal(evaluateEnvironments([environment], filters, 'ja', new Set()).visible.length, 1);
+  }
+});
+
 test('environment rows and facets use localized labels while saved raw aliases still match', () => {
   const rows = [
     {

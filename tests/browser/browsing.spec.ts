@@ -189,7 +189,11 @@ async function fixtures(
         };
         break;
       case '/api/flows/trigger-summary':
-        body = options.triggerSummary ? await options.triggerSummary(url) : { triggers: [] };
+        try {
+          body = options.triggerSummary ? await options.triggerSummary(url) : { triggers: [] };
+        } catch {
+          return route.fulfill({ status: 502, json: { error: 'MICROSOFT_UNAVAILABLE' } });
+        }
         break;
       default:
         throw new Error(`Unexpected API request: ${url.pathname}`);
@@ -885,6 +889,42 @@ test('trigger summaries wait for visible rows and never leak across environments
   const last = rowLink(page, /^Approval 30(?:\s|$)/);
   await last.scrollIntoViewIfNeeded();
   await expect(last.getByText('手動', { exact: true })).toBeVisible();
+});
+
+test('Refresh retries a trigger label that failed to load', async ({ page }) => {
+  let available = false;
+  await fixtures(page, {
+    configured: true,
+    flowCount: 1,
+    triggerSummary: async () => {
+      if (!available) throw Error('throttled');
+      return { triggers: [{ kind: 'recurrence' }] };
+    },
+  });
+  await page.goto('/');
+  const failed = page.waitForResponse('**/api/flows/trigger-summary?**');
+  await rowLink(page, /^Production(?:\s|$)/).click();
+  await failed;
+  await expect(page.locator('[data-trigger-state="ready"]')).toHaveCount(0);
+  available = true;
+  await page.getByRole('button', { name: '更新', exact: true }).click();
+  await expect(page.locator('[data-trigger-state="ready"]')).toHaveCount(1);
+});
+
+test('favorites from two tabs are both kept', async ({ context }) => {
+  const [first, second] = [await context.newPage(), await context.newPage()];
+  for (const page of [first, second]) {
+    await fixtures(page, { configured: true });
+    await page.goto('/');
+    await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  }
+  const star = (page: Page, name: string) =>
+    page.getByRole('button', { name: `お気に入り: ${name}` });
+  await star(first, 'Production').click();
+  await star(second, 'Sandbox').click();
+  await first.reload();
+  await expect(star(first, 'Production')).toHaveAttribute('aria-pressed', 'true');
+  await expect(star(first, 'Sandbox')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('Flow RP shared and personal rows keep zero-CLS trigger columns, display names, and portal links', async ({

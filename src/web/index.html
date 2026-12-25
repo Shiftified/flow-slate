@@ -2,6 +2,9 @@
 <html lang="ja">
   <head>
     <meta charset="UTF-8" />
+    <!-- React Router looks for a base element on every link render. Without one
+    it scans the whole page, once per flow row. This one changes no URL. -->
+    <base target="_self" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="./assets/flowslate-icon.png" />
     <title>FlowSlate</title>
