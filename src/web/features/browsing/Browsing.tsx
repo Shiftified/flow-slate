@@ -307,9 +307,10 @@ export function Browsing({ account }: { account: Account }) {
         : item.name || item.uniqueName || item.value;
   const setFilter = shell.setQueryParam;
   function favorite(id: string) {
-    // Another tab may have saved since this one read. Apply only this change.
+    // Another tab may have saved since this one read. Apply only this change,
+    // unless this tab holds stars that storage refused.
     const stored = readFavorites(favoriteKey, () => localStorage);
-    const next = new Set((stored.saved ? stored : favorites).values);
+    const next = new Set((stored.saved && favorites.saved ? stored : favorites).values);
     if (favorites.values.has(id)) next.delete(id);
     else next.add(id);
     setFavorites({ values: next, saved: writeFavorites(favoriteKey, next, () => localStorage) });

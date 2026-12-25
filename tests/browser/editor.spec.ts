@@ -3685,6 +3685,13 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   page,
 }) => {
   test.setTimeout(90_000);
+  // A visible tooltip takes the first Escape for itself.
+  const closeGraph = () =>
+    expect(async () => {
+      const dialog = page.locator('.graph-dialog');
+      if (await dialog.isVisible()) await dialog.press('Escape');
+      await expect(dialog).toBeHidden({ timeout: 500 });
+    }).toPass();
   await page.setViewportSize({ width: 1280, height: 800 });
 
   const scopedFlow = {
@@ -3842,7 +3849,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
     .locator('.graph-inspector')
     .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true });
   await expect(inspectorLockButton).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   await expect(page.locator('.graph-dialog')).toBeHidden();
 
   const requestBox = step(page, 1).getByRole('textbox', {
@@ -3930,7 +3937,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
       .locator('.graph-inspector')
       .getByRole('button', { name: '010_Scope_Process のスコープ固定を解除', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   await expect(scopeBanner).toBeVisible();
 
   const inScopeReply = JSON.stringify({
@@ -4068,8 +4075,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   const bottomWidth = await graphReachability.evaluate((el) => el.getBoundingClientRect().width);
   expect(bottomWidth).toBeGreaterThanOrEqual(260);
   await page.getByRole('button', { name: '詳細を左に表示', exact: true }).click();
-  await page.locator('.graph-dialog').press('Escape');
-  await expect(page.locator('.graph-dialog')).toBeHidden();
+  await closeGraph();
 
   const visibleTexts = () =>
     page.evaluate(() => {
@@ -4093,7 +4099,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   await expect(graphReachability).toContainText('จบการทำงาน');
   await expect(graphReachability).toContainText('การประมวลผลภายใน Flow');
   expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'รายการแอ็กชัน', exact: true }).click();
@@ -4118,7 +4124,7 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   await expect(graphReachability).toContainText('Termination');
   await expect(graphReachability).toContainText('In-flow processing');
   expect(await visibleTexts()).not.toMatch(/\b(?:scope|reachability|error)\.[a-zA-Z_]+/);
-  await page.locator('.graph-dialog').press('Escape');
+  await closeGraph();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Action outline', exact: true }).click();

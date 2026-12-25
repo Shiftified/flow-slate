@@ -945,6 +945,35 @@ test('Refresh retries a trigger label that failed to load', async ({ page }) => 
   expect(calls).toEqual([[readable, broken], [readable, broken], [broken]]);
 });
 
+test('stars that storage refuses stay for this visit', async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+  });
+  await fixtures(page, { configured: true });
+  await page.goto('/');
+  const star = (name: string) => page.getByRole('button', { name: `お気に入り: ${name}` });
+  await star('Production').click();
+  await star('Sandbox').click();
+  await expect(star('Production')).toHaveAttribute('aria-pressed', 'true');
+  await expect(star('Sandbox')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('an unknown pasted address shows the not-found page', async ({ page }) => {
+  await fixtures(page, { configured: true });
+  await page.goto('/');
+  await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  for (const hash of ['//evil.example/x', '/\\evil', 'missing']) {
+    await page.evaluate((value) => {
+      window.location.hash = value;
+    }, hash);
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.goBack();
+    await expect(rowLink(page, /^Production(?:\s|$)/)).toBeVisible();
+  }
+});
+
 test('favorites from two tabs are both kept', async ({ context }) => {
   const [first, second] = [await context.newPage(), await context.newPage()];
   for (const page of [first, second]) {

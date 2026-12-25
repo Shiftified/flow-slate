@@ -38,8 +38,9 @@ export function createWorkspaceRouter(routes: Parameters<typeof createHashRouter
     if (!event.hashChange || !event.cancelable || event.navigationType === 'traverse') return;
     event.preventDefault();
     if (event.destination.url === window.location.href) return;
-    const path = new URL(event.destination.url).hash.slice(1);
-    void router.navigate(path.startsWith('/') ? path : `/${path}`, {
+    // The router refuses paths such as //host as external. Those are unknown pages here.
+    const path = new URL(event.destination.url).hash.slice(1).replace(/^[/\\]*/, '/');
+    void router.navigate(path, {
       replace: event.navigationType === 'replace',
     });
   });
