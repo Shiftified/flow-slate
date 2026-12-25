@@ -2397,6 +2397,48 @@ test('large diagram fits the canvas, searches beyond a collapsed group and remem
   expect(f.external).toEqual([]);
 });
 
+test('reopening the diagram after a large removal still shows the flow', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const chain = (count: number, note: string) =>
+    JSON.stringify({
+      ...initial,
+      actions: Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [
+          `Item_${i}`,
+          {
+            type: 'Compose',
+            inputs: note,
+            runAfter: i ? { [`Item_${i - 1}`]: ['Succeeded'] } : {},
+          },
+        ]),
+      ),
+    });
+  await fixture(page, 'writable', false, chain(40, 'before'));
+  await edit(page, chain(40, 'after'));
+  const open = page.getByRole('button', { name: 'フロー図', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'フロー図', exact: true });
+  const visible = async () => {
+    const [scene] = await observeGraphs(page);
+    const bounds = await page.locator('.graph-canvas:visible').first().boundingBox();
+    if (!scene || !bounds) return null;
+    const shown = scene.nodes.filter(
+      ({ box }) =>
+        box.y2 * scene.zoom + scene.pan.y > 0 && box.y1 * scene.zoom + scene.pan.y < bounds.height,
+    ).length;
+    return { total: scene.nodes.length, shown: shown > 0 };
+  };
+  await open.click();
+  await dialog.getByRole('radio', { name: '変更後', exact: true }).check();
+  await dialog.getByRole('combobox').click();
+  await dialog.getByRole('combobox').fill('Item_39');
+  await page.getByRole('option').filter({ hasText: 'Item_39' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await edit(page, chain(12, 'after'));
+  await open.click();
+  await expect.poll(visible).toEqual({ total: 12, shown: true });
+});
+
 test('fitting a parallel flow keeps the bottom-right actions clear of the viewport controls', async ({
   page,
 }) => {
@@ -3424,6 +3466,34 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
   expect(f.external).toEqual([]);
 });
 
+test('closing the import dialog abandons an import that is still reloading the live flow', async ({
+  page,
+}) => {
+  let release: (() => void) | undefined;
+  let opened = false;
+  await fixture(page, 'writable', false, text, {
+    beforeDocument: async () => {
+      if (opened) await new Promise<void>((resolve) => (release = resolve));
+      opened = true;
+    },
+  });
+  await page.getByRole('button', { name: 'ローカルから読み込む…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'ローカルから読み込む' });
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'old.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...initial, actions: {} })),
+  });
+  await expect.poll(() => release !== undefined).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  const reloaded = page.waitForResponse('**/api/document');
+  release?.();
+  await reloaded;
+  await expect(page.getByRole('button', { name: 'JSONを保存', exact: true })).toBeEnabled();
+  expect(await exported(page)).toBe(text);
+});
+
 test('editing the request exits rebase without accepting the live base for a normal patch', async ({
   page,
 }) => {
@@ -4310,6 +4380,8 @@ test('donor action picker pre-checks connections, preserves compose draft across
 
   const partialDonorsCard = step(page, 1).locator('.handoff-donors');
   await expect(partialDonorsCard).toBeVisible();
+  // The flow list is cached by now. A closed picker must not render it.
+  await expect(page.locator('.donor-picker-item')).toHaveCount(0);
   await expect(partialDonorsCard).not.toContainText('stale_in_def_teams');
   await expect(partialDonorsCard.locator('.handoff-donor-missing')).toHaveCount(1);
   await expect(partialDonorsCard.locator('.handoff-donor-missing')).toContainText(

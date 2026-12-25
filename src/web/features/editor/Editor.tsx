@@ -577,7 +577,9 @@ export function Editor({ account }: { account: Account }) {
                     size="small"
                     appearance="secondary"
                     icon={<Icon name="branch" />}
-                    disabled={controller.busy || !controller.valid}
+                    disabled={
+                      controller.busy || !controller.valid || controller.uploadState === 'unknown'
+                    }
                     onClick={rebaseWithAi}
                   >
                     {t('save.rebaseAi')}

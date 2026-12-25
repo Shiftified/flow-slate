@@ -117,7 +117,7 @@ export class EditorController {
   private versionAnchored = new Map<number, boolean>();
   private lastAltVersion: number;
   private activeRebase = false;
-  private lockedScope = new Set<string>();
+  private lockedScope: ReadonlySet<string> = new Set();
   private donors: AttachedDonor[] = [];
   private pendingChoice: AnswerChoice | undefined;
   uploadState: UploadResult['outcome'] | 'idle' | 'drift' | 'expired' | 'failed' = 'idle';
@@ -147,6 +147,11 @@ export class EditorController {
     null;
   private cachedOriginal: { version: number; value: ReturnType<typeof analyzeDefinition> } | null =
     null;
+  private cachedScopeLock: {
+    analysis: ReturnType<typeof analyzeDefinition>;
+    locked: ReadonlySet<string>;
+    value: ScopeLockContract | null;
+  } | null = null;
   private cachedDirty: { original: number; modified: number; value: boolean } | null = null;
   get originalAnalysis() {
     const version = this.original.getVersionId();
@@ -208,9 +213,12 @@ export class EditorController {
     return this.analysis.ok;
   }
   get scopeLock(): ScopeLockContract | null {
-    if (this.document.capability === 'draft' || !this.lockedScope.size || !this.analysis.ok)
-      return null;
-    return describeScopeLock(this.analysis, this.lockedScope);
+    const { analysis, lockedScope: locked } = this;
+    if (this.document.capability === 'draft' || !locked.size || !analysis.ok) return null;
+    // The outline asks once or twice per action, and each answer scans every action.
+    if (this.cachedScopeLock?.analysis !== analysis || this.cachedScopeLock.locked !== locked)
+      this.cachedScopeLock = { analysis, locked, value: describeScopeLock(analysis, locked) };
+    return this.cachedScopeLock.value;
   }
   isScopeLocked(pointer: string): boolean {
     return this.scopeLock?.targets.some((target) => target.pointer === pointer) ?? false;
@@ -235,7 +243,7 @@ export class EditorController {
   }
   clearScopeLock() {
     if (this.busy || !this.lockedScope.size) return;
-    this.lockedScope.clear();
+    this.lockedScope = new Set();
     this.sentPrompt = null;
     this.lastAttachment = null;
     if (this.error === 'PATCH_OUTSIDE_SCOPE') {
@@ -249,7 +257,7 @@ export class EditorController {
       return Promise.resolve();
     const choice = this.pendingChoice;
     const previousResponse = this.handoff.previousResponse;
-    this.lockedScope.clear();
+    this.lockedScope = new Set();
     this.pendingChoice = undefined;
     if (!choice) this.answer = previousResponse;
     return this.preparePatch(false, choice);
@@ -494,7 +502,7 @@ export class EditorController {
     this.original.setValue(text);
     this.versionAnchored.clear();
   }
-  importDefinition(text: string) {
+  importDefinition(text: string, cancelled: () => boolean) {
     if (this.document.capability === 'draft' || this.writing || this.uploadState === 'unknown')
       return Promise.resolve();
     return this.run(async () => {
@@ -503,7 +511,7 @@ export class EditorController {
       if (this.deps.reloadLive) {
         try {
           const fresh = await this.deps.reloadLive();
-          if (!this.alive) return;
+          if (!this.alive || cancelled()) return;
           if (fresh.pendingText !== null) {
             this.document = fresh;
             this.replaceOriginal(fresh.text);
@@ -520,19 +528,19 @@ export class EditorController {
           this.rejection = null;
           this.awaitingUploadRepair = false;
           if (fresh.capability === 'draft') {
-            this.lockedScope.clear();
+            this.lockedScope = new Set();
             this.donors = [];
             this.pendingChoice = undefined;
             return;
           }
         } catch (error) {
-          if (!this.alive) return;
+          if (!this.alive || cancelled()) return;
           if (error instanceof ApiFailure && error.code === 'UPLOAD_PENDING') throw error;
           if (this.needsReload) this.versionAnchored.clear();
           if (this.needsReload && this.uploadState !== 'expired') throw error;
         }
       }
-      this.lockedScope.clear();
+      this.lockedScope = new Set();
       this.donors = [];
       this.pendingChoice = undefined;
       if (this.modified.getValue() !== text) {
