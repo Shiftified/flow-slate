@@ -47,7 +47,6 @@ export function DonorPicker({
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const backupsAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
   const sessionRef = useRef(0);
   const detailRequestRef = useRef(0);
@@ -61,6 +60,7 @@ export function DonorPicker({
     id: string;
   } | null>(null);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [backupsLoaded, setBackupsLoaded] = useState(false);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [backupsError, setBackupsError] = useState<string | null>(null);
   const [actionView, setActionView] = useState<ActionListView | null>(null);
@@ -90,16 +90,13 @@ export function DonorPicker({
     element.addEventListener('click', closeBackdrop);
     return () => {
       element.removeEventListener('click', closeBackdrop);
-      backupsAbortRef.current?.abort();
       detailAbortRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
     if (connected) return;
-    backupsAbortRef.current?.abort();
-    backupsAbortRef.current = null;
-    setLoadingBackups(false);
+    setBackupsLoaded(false);
     setBackups([]);
     setBackupsError(null);
     setLoadingDetail((current) => {
@@ -131,15 +128,43 @@ export function DonorPicker({
   const flows = flowsQuery.data?.flows ?? [];
   const loadingFlows = flowsQuery.isLoading;
 
+  useEffect(() => {
+    if (!isOpen || !connected || activeSource !== 'local' || backupsLoaded) return;
+    const abort = new AbortController();
+    setLoadingBackups(true);
+    void api
+      .backups({ account: owner, environmentId, flowId }, abort.signal)
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        setBackups(result.backups);
+        setLoadingBackups(false);
+        setBackupsLoaded(true);
+      })
+      .catch((failure: unknown) => {
+        if (abort.signal.aborted) return;
+        setBackupsError(
+          failure instanceof ApiFailure
+            ? t(`error.${failure.code}`, { limitMiB })
+            : t('error.EDITOR_FAILED'),
+        );
+        setLoadingBackups(false);
+        setBackupsLoaded(true);
+      });
+    return () => {
+      abort.abort();
+      setLoadingBackups(false);
+    };
+  }, [isOpen, connected, activeSource, backupsLoaded, owner, environmentId, flowId, t, limitMiB]);
+
   function open() {
     if (controller.busy || controller.document.capability === 'draft') return;
     sessionRef.current += 1;
-    const currentSession = sessionRef.current;
     returnFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    backupsAbortRef.current?.abort();
     cancelDetailRequest();
     setError(null);
+    setBackups([]);
+    setBackupsLoaded(false);
     setBackupsError(null);
     setActionView(null);
     setSearch('');
@@ -148,32 +173,6 @@ export function DonorPicker({
     setIsOpen(true);
     if (fileInput.current) fileInput.current.value = '';
 
-    if (connected) {
-      const backupsAbort = new AbortController();
-      backupsAbortRef.current = backupsAbort;
-      setLoadingBackups(true);
-      setBackups([]);
-      void api
-        .backups({ account: owner, environmentId, flowId }, backupsAbort.signal)
-        .then((result) => {
-          if (sessionRef.current !== currentSession || backupsAbort.signal.aborted) return;
-          setBackups(result.backups);
-          setLoadingBackups(false);
-        })
-        .catch((failure: unknown) => {
-          if (sessionRef.current !== currentSession || backupsAbort.signal.aborted) return;
-          setLoadingBackups(false);
-          setBackupsError(
-            failure instanceof ApiFailure
-              ? t(`error.${failure.code}`, { limitMiB })
-              : t('error.EDITOR_FAILED'),
-          );
-        });
-    } else {
-      backupsAbortRef.current = null;
-      setLoadingBackups(false);
-      setBackups([]);
-    }
     dialog.current?.showModal();
   }
 
@@ -366,8 +365,7 @@ export function DonorPicker({
           if (!dialog.current?.open) {
             setIsOpen(false);
             sessionRef.current += 1;
-            backupsAbortRef.current?.abort();
-            backupsAbortRef.current = null;
+            setBackupsLoaded(false);
             cancelDetailRequest();
             setError(null);
             setBackupsError(null);

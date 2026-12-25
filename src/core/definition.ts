@@ -14,8 +14,20 @@ export type DefinitionResult =
   | { ok: true; text: string; definition: FlowDefinition }
   | { ok: false; issue: DefinitionIssue };
 export type ImportedDefinitionFormat = 'definition' | 'dataverse-backup' | 'flowrp-backup';
+export type BackupTarget = {
+  provider: 'dataverse' | 'flowrp';
+  environment: string;
+  workflowId: string;
+};
 export type ImportedDefinitionResult =
-  | { ok: true; format: ImportedDefinitionFormat; text: string; definition: FlowDefinition }
+  | { ok: true; format: 'definition'; text: string; definition: FlowDefinition }
+  | {
+      ok: true;
+      format: Exclude<ImportedDefinitionFormat, 'definition'>;
+      target: BackupTarget;
+      text: string;
+      definition: FlowDefinition;
+    }
   | { ok: false; issue: DefinitionIssue };
 export type InspectionResult =
   | { ok: true; summary: { triggers: number; actions: number } }
@@ -121,6 +133,14 @@ export function inspectDefinition(text: string): InspectionResult {
   };
 }
 
+export function matchesBackupTarget(parsed: BackupTarget, target: BackupTarget): boolean {
+  return (
+    parsed.provider === target.provider &&
+    parsed.environment === target.environment &&
+    parsed.workflowId.toLowerCase() === target.workflowId.toLowerCase()
+  );
+}
+
 function hasNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -145,6 +165,11 @@ export function readImportedDefinition(text: string): ImportedDefinitionResult {
       ? {
           ok: true,
           format: 'flowrp-backup',
+          target: {
+            provider: 'flowrp',
+            environment: value.environment,
+            workflowId: value.workflowId,
+          },
           text: JSON.stringify(validated.definition, null, 2),
           definition: validated.definition,
         }
@@ -167,6 +192,11 @@ export function readImportedDefinition(text: string): ImportedDefinitionResult {
       ? {
           ok: true,
           format: 'dataverse-backup',
+          target: {
+            provider: 'dataverse',
+            environment: value.environment,
+            workflowId: value.workflowId,
+          },
           text: JSON.stringify(validated.definition, null, 2),
           definition: validated.definition,
         }

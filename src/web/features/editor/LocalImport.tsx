@@ -3,7 +3,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BackupEntry } from '../../../contracts/editor.js';
 import { HTTP_LIMITS } from '../../../contracts/protocol.js';
-import { readImportedDefinition } from '../../../core/definition.js';
+import {
+  type BackupTarget,
+  matchesBackupTarget,
+  readImportedDefinition,
+} from '../../../core/definition.js';
 import { flowFileStem } from '../../../core/prompt.js';
 import { ApiFailure, api } from '../../api/client.js';
 import { Icon } from '../../Icons.js';
@@ -37,12 +41,14 @@ export function LocalImport({
   controller,
   owner,
   environmentId,
+  environmentUrl,
   flowId,
   connected,
 }: {
   controller: EditorController | null;
   owner: string;
   environmentId: string;
+  environmentUrl?: string | undefined;
   flowId: string;
   connected: boolean;
 }) {
@@ -178,6 +184,17 @@ export function LocalImport({
     if (!parsed.ok) {
       setError(t(`error.${parsed.issue}`));
       return;
+    }
+    if (parsed.format !== 'definition') {
+      const expectedTarget: BackupTarget | null = flowId.startsWith('flowrp~')
+        ? { provider: 'flowrp', environment: environmentId, workflowId: flowId.slice(7) }
+        : environmentUrl
+          ? { provider: 'dataverse', environment: environmentUrl, workflowId: flowId }
+          : null;
+      if (!expectedTarget || !matchesBackupTarget(parsed.target, expectedTarget)) {
+        setError(t('error.BACKUP_FLOW_MISMATCH'));
+        return;
+      }
     }
     stageCandidate(parsed.text);
   }

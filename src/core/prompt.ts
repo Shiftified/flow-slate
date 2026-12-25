@@ -49,7 +49,12 @@ export type PromptFollowUp =
       error: string;
       previousResponse?: string;
     }
-  | { kind: 'rebase'; provider: 'dataverse' | 'flowrp'; liveDefinition: object };
+  | {
+      kind: 'rebase';
+      provider: 'dataverse' | 'flowrp';
+      liveDefinition: object;
+      repair?: { error: string; previousResponse: string };
+    };
 
 export type PromptInput = {
   flowName: string;
@@ -465,6 +470,14 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
       sections.push(
         'The live flow in Power Automate differs from the local edited definition. Rebase the local edits onto the latest live flow by returning an RFC 6902 JSON Patch against CURRENT_DEFINITION_JSON (OURS) that integrates LATEST_LIVE_DEFINITION_JSON (THEIRS) while keeping the intended local edits.',
       );
+      if (followUp.repair) {
+        sections.push(
+          followUp.repair.error === 'PATCH_BASE_MISMATCH'
+            ? 'The previous merge targets an older revision. Rebuild it against CURRENT_DEFINITION_JSON (OURS) and its BASE_SHA256, integrating THEIRS. Changing only the hash is insufficient.'
+            : 'The previous merge patch could not be applied. Correct the reported error while preserving the intended edits from OURS and the live changes from THEIRS.',
+          `PREVIOUS ANSWER / LOCAL ERROR\nLOCAL APP ERROR\n${fence(followUp.repair.error)}`,
+        );
+      }
       if (request.trim()) sections.push(`ORIGINAL ${user}`);
       break;
     case 'upload':
@@ -501,6 +514,7 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
           ? rebaseRules
           : uploadRules,
     );
+  if (isRebase && followUp.repair) sections.push(repairRules);
   if (activeScopeLock) sections.push(scopeLockRules(activeScopeLock));
   const activeDonors =
     !isRebase && input.donorActions && input.donorActions.length > 0
@@ -519,8 +533,10 @@ function assemblePrompt(input: PromptInput, language: string, attachmentFilename
       : `CURRENT_DEFINITION_JSON\nSee the attached UTF-8 text file "${attachmentFilename}" (pretty-printed JSON matching BASE_SHA256 ${hash}). Read the complete attached file as CURRENT_DEFINITION_JSON.`
     : `CURRENT_DEFINITION_JSON\n${fence(JSON.stringify(definition), 'json')}`;
   sections.push(`BASE_SHA256\n${hash}`, currentDefinition);
-  if (followUp && 'previousResponse' in followUp && followUp.previousResponse)
-    sections.push(`PREVIOUS_RESPONSE\n${fence(followUp.previousResponse)}`);
+  const previousResponse = isRebase
+    ? followUp.repair?.previousResponse
+    : followUp?.previousResponse;
+  if (previousResponse) sections.push(`PREVIOUS_RESPONSE\n${fence(previousResponse)}`);
   return sections.join('\n\n');
 }
 
