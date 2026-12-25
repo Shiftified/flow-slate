@@ -696,6 +696,29 @@ test('Dataverse retains only a known rejection code and names from the submitted
   });
   assert.equal(f.writes.length, 1);
 });
+test('an opaque rejection with unchanged read-back exposes a missing sibling only as a local finding', async () => {
+  const submitted = JSON.stringify({
+    ...definition,
+    actions: {
+      ...definition.actions,
+      Group: {
+        type: 'Scope',
+        actions: { Save: { type: 'Compose', runAfter: { Action: ['Succeeded'] } } },
+      },
+    },
+  });
+  for (const status of [400, 422]) {
+    const f = fixture(Response.json({ error: { message: 'private' } }, { status }));
+    const doc = await f.service.load(owner, tenant, id);
+    const result = await f.service.upload(owner, doc.sessionId, submitted);
+    assert.deepEqual(uploadResultSchema.parse(result), {
+      outcome: 'unchanged',
+      document: null,
+      rejection: { kind: 'local', code: 'RUN_AFTER_TARGET_MISSING', subject: 'Save → Action' },
+    });
+    assert.equal(f.writes.length, 1);
+  }
+});
 test('a status or arbitrary provider text cannot turn into a definition error or leak to the caller', async () => {
   for (const [status, rejection] of [
     [400, { kind: 'other' }],

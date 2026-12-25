@@ -706,12 +706,15 @@ export class EditorController {
         : undefined;
     if (recovery) {
       const reason = this.rejection;
-      if (reason?.kind !== 'definition') return Promise.resolve();
+      if (reason?.kind !== 'definition' && reason?.kind !== 'local') return Promise.resolve();
       promptRequest = this.appliedRequest?.request ?? '';
       followUp = {
         kind: recovery,
         provider: this.document.provider ?? 'dataverse',
-        error: JSON.stringify(reason),
+        error:
+          reason.kind === 'local'
+            ? `FlowSlate found this issue locally. The reason for the rejection is unknown.\n${JSON.stringify(reason)}`
+            : JSON.stringify(reason),
         ...(this.appliedRequest ? { previousResponse: this.appliedRequest.answer } : {}),
       };
     } else if (!normal && state.kind === 'question') {

@@ -316,6 +316,8 @@ export const en = {
   'save.missing': 'Couldn’t find the target flow.',
   'save.conflict': 'Check for newer changes in Power Automate.',
   'save.other': 'Power Automate rejected the changes.',
+  'save.local':
+    'Power Automate rejected the changes without a recognized error code, but FlowSlate found an issue locally.',
   'save.definition': 'The flow definition is invalid.',
   'save.parameter': 'A connector parameter is invalid.',
   'save.actionName': 'An action name is invalid.',

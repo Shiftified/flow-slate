@@ -84,7 +84,8 @@ export function UploadSection({
   const { current, recovery } = controller.workflow;
   const outcome = uploadState === 'idle' ? null : outcomes[uploadState];
   const rejected = uploadState === 'unchanged' && rejection !== null;
-  const repairAvailable = rejected && rejection.kind === 'definition';
+  const repairAvailable =
+    rejected && (rejection.kind === 'definition' || rejection.kind === 'local');
   const next = outcome?.next;
   const tone = rejected ? 'error' : outcome?.tone;
   const uploadButton = connected &&
@@ -180,9 +181,15 @@ export function UploadSection({
           {repairAvailable && (
             <>
               <div className="upload-reason">
-                {rejection.action && <strong>{rejection.action}</strong>}
-                {rejection.parameter && <code>{rejection.parameter}</code>}
-                <code>{rejection.code}</code>
+                {rejection.kind === 'local' ? (
+                  t(`assist.${rejection.code}`, { subject: rejection.subject })
+                ) : (
+                  <>
+                    {rejection.action && <strong>{rejection.action}</strong>}
+                    {rejection.parameter && <code>{rejection.parameter}</code>}
+                    <code>{rejection.code}</code>
+                  </>
+                )}
               </div>
               {(['upload', 'designer'] as const).map((mode) => {
                 const patch = mode === 'upload';

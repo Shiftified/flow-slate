@@ -321,6 +321,8 @@ export const ja = {
   'save.missing': '保存先のフローが見つかりませんでした。',
   'save.conflict': 'Power Automate 側で変更がないか確認してください。',
   'save.other': 'Power Automate が変更を受け付けませんでした。',
+  'save.local':
+    'Power Automate が変更を受け付けませんでした。拒否理由は特定できませんでしたが、ローカル検査で問題が見つかりました。',
   'save.definition': 'フロー定義にエラーがあります。',
   'save.parameter': 'コネクターの入力値が無効です。',
   'save.actionName': 'アクション名が無効です。',

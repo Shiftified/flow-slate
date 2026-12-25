@@ -424,7 +424,7 @@ const repairRules = `REPAIR RULES
 - If the original request is broad, infer sensible names and scope from the complete definition instead of asking the user to enumerate them.`;
 
 const uploadRules = `UPLOAD REPAIR RULES
-- The exact LOCAL UPLOAD ERROR is authoritative. Use it, the user request, and CURRENT_DEFINITION_JSON to diagnose the likely definition-level cause.
+- Use the LOCAL UPLOAD ERROR, the user request, and CURRENT_DEFINITION_JSON to diagnose the likely definition-level cause. Do not attribute a local finding to Power Automate.
 - Return a corrected RFC 6902 JSON Patch against CURRENT_DEFINITION_JSON. Do not return general advice, a complete replacement definition, or another message-only answer when a definition change can address the error.
 - Preserve all connection references and unrelated definition values. Never invent connector IDs, connection names, operation IDs, site IDs, list IDs, environment IDs, schemas, data types, tenant-specific values, or business rules.
 - If the error indicates remote drift or an unclear write result, explain in messageMarkdown that the local app cannot safely retry and the flow must be reloaded or checked in Power Automate; do not fabricate remote state.
