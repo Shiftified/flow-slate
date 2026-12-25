@@ -2940,7 +2940,9 @@ test('a missing runAfter target offers repair without claiming a provider diagno
   await edit(page, submitted);
   await uploadEdits(page);
   const recovery = step(page, 5);
-  await expect(recovery).toContainText('拒否された理由は不明です');
+  await expect(recovery).toContainText(
+    'Power Automate が変更を受け付けませんでした。拒否理由は特定できませんでしたが、ローカル検査で問題が見つかりました。',
+  );
   await expect(recovery).toContainText('Before → Missing');
   await recovery.getByRole('button', { name: '修正依頼をコピー', exact: true }).click();
   const prompt = await page.evaluate(() => window.testEditor.prompt);

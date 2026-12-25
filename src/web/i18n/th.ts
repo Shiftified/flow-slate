@@ -300,7 +300,8 @@ export const th = {
   'save.missing': 'ไม่พบโฟลว์ปลายทาง',
   'save.conflict': 'โปรดตรวจสอบการเปลี่ยนแปลงใน Power Automate',
   'save.other': 'Power Automate ปฏิเสธการเปลี่ยนแปลงนี้',
-  'save.local': 'ไม่ทราบสาเหตุที่การเปลี่ยนแปลงถูกปฏิเสธ FlowSlate พบปัญหาจากการตรวจสอบในเครื่อง',
+  'save.local':
+    'Power Automate ปฏิเสธการเปลี่ยนแปลงนี้โดยไม่ระบุสาเหตุที่แน่ชัด แต่ FlowSlate พบปัญหาจากการตรวจสอบในเครื่อง',
   'save.definition': 'นิยามโฟลว์ไม่ถูกต้อง',
   'save.parameter': 'ค่าที่ป้อนให้ตัวเชื่อมต่อไม่ถูกต้อง',
   'save.actionName': 'ชื่อแอ็กชันไม่ถูกต้อง',
