@@ -9,6 +9,8 @@ import { createDocuments } from '../../.cache/node/server/microsoft/documents.js
 import { createInventory } from '../../.cache/node/server/microsoft/inventory.js';
 import { createReader } from '../../.cache/node/server/microsoft/reads.js';
 
+import { pendingEditorTests } from './pending-editor.mjs';
+
 const tenant = '11111111-1111-1111-1111-111111111111';
 const person = '22222222-2222-2222-2222-222222222222';
 const flow = '33333333-3333-3333-3333-333333333333';
@@ -120,6 +122,7 @@ function cloud(
     });
     await inventory.environments(account);
     return {
+      clearIdle: service.clearIdle,
       open: () => service.load(account, targetEnvironment.id, flowId),
       upload: (document, text = next) => service.upload(account, document.sessionId, text),
       reconcile: (document, acknowledgeUnchanged, text = next) =>
@@ -153,6 +156,35 @@ async function attemptDirectory(t) {
   );
   return () => localFlowRpAttempts(root);
 }
+
+pendingEditorTests('Flow RP', next, async (t, outcome) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  const document = await service.open();
+  f.respond(
+    outcome === 'rejected'
+      ? () => {
+          f.detail.definition = null;
+          return Response.json(
+            { error: { code: 'InvalidTemplate', action: 'Save' } },
+            { status: 400 },
+          );
+        }
+      : 'delayed',
+  );
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  return {
+    document,
+    reloadLive: service.open,
+    reconcile: (sessionId, text, acknowledge) =>
+      service.reconcile({ sessionId }, acknowledge, text),
+    recover() {
+      if (outcome === 'landed') f.finishDelayed();
+      else f.detail.definition = original;
+    },
+  };
+});
 
 test('an owned My flow saves once and preserves the exact remote connection shape', async (t) => {
   const attempts = await attemptDirectory(t);
@@ -548,15 +580,36 @@ test('tabs restored together after a restart each learn that the write was saved
   const service = await f.connect(attempts());
   f.respond('delayed');
   assert.equal((await service.upload(await service.open())).outcome, 'unknown');
-  f.finishDelayed();
   const restarted = await f.connect(attempts());
   const tabs = await Promise.all([restarted.open(), restarted.open()]);
+  restarted.clearIdle();
+  for (let i = 0; i < 32; i++) await restarted.open();
+  for (const tab of tabs) assert.equal((await restarted.reconcile(tab)).outcome, 'unknown');
+  f.finishDelayed();
   for (const tab of tabs) {
     assert.equal(tab.pendingText, next);
     assert.equal((await restarted.reconcile(tab)).outcome, 'verified');
   }
   assert.equal((await restarted.open()).pendingText, null);
+  restarted.clearIdle();
+  for (const tab of tabs)
+    await assert.rejects(restarted.reconcile(tab), { code: 'DOCUMENT_EXPIRED' });
   assert.equal(f.patches.length, 1);
+});
+
+test('an invalid persisted baseline cannot match a live My flow', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const store = attempts();
+  const service = await f.connect(store);
+  f.respond('delayed');
+  assert.equal((await service.upload(await service.open())).outcome, 'unknown');
+  const key = JSON.stringify([account, tenant, flow]);
+  const attempt = await store.read(key);
+  attempt.before.text = '{';
+  await store.save(key, attempt);
+  const restarted = await f.connect(attempts());
+  assert.equal((await restarted.reconcile(await restarted.open())).outcome, 'conflict');
 });
 
 test('explicit acknowledgement of the unchanged remote permits a new user-initiated save', async (t) => {
@@ -580,6 +633,22 @@ test('explicit acknowledgement of the unchanged remote permits a new user-initia
   assert.equal((await service.upload(document)).outcome, 'verified');
   assert.equal(f.patches.length, 2);
   assert.deepEqual(f.patches[1].body.properties.definition, updated);
+});
+
+test('checking an older My flow save cannot acknowledge the next pending save', async (t) => {
+  const f = cloud();
+  const attempts = await attemptDirectory(t);
+  const service = await f.connect(attempts());
+  const first = await service.open();
+  assert.equal((await service.upload(first)).outcome, 'verified');
+  const second = await service.open();
+  const later = JSON.stringify({ ...updated, contentVersion: '3' });
+  f.respond('delayed');
+  assert.equal((await service.upload(second, later)).outcome, 'unknown');
+  assert.equal((await service.reconcile(first, true)).outcome, 'verified');
+  await assert.rejects(service.upload(second, later), { code: 'UPLOAD_PENDING' });
+  assert.equal(f.patches.length, 2);
+  assert.equal((await service.reconcile(second, true, later)).outcome, 'unchanged');
 });
 
 test('checking again after a verified My flow save reports the save', async (t) => {

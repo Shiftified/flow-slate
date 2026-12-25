@@ -17,6 +17,8 @@ import {
 } from '../../.cache/node/server/microsoft/documents.js';
 import { createReader } from '../../.cache/node/server/microsoft/reads.js';
 
+import { pendingEditorTests } from './pending-editor.mjs';
+
 const tenant = '11111111-1111-1111-1111-111111111111';
 const id = '22222222-2222-2222-2222-222222222222';
 const owner = `${tenant}:person@example.test`;
@@ -78,6 +80,10 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     if (options.method === 'PATCH') {
       writes.push({ url, options });
       wrote = true;
+      if (mode === 'rejectOffline') {
+        readFailed = true;
+        return Response.json({ error: { code: 'InvalidTemplate' } }, { status: 400 });
+      }
       if (mode instanceof Response) return mode;
       if (mode !== 'reject' && mode !== 'lostUnchanged') {
         const saved = JSON.parse(JSON.parse(options.body).clientdata);
@@ -145,6 +151,24 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     wrote: () => wrote,
   };
 }
+pendingEditorTests('Dataverse', next, async (_, outcome) => {
+  const f = fixture(
+    outcome === 'landed' ? 'unknown' : outcome === 'rejected' ? 'rejectOffline' : 'lostUnchanged',
+  );
+  const reloadLive = () => f.service.load(owner, tenant, id);
+  const document = await reloadLive();
+  assert.equal(
+    (await f.service.upload(owner, (await reloadLive()).sessionId, next)).outcome,
+    'unknown',
+  );
+  return {
+    document,
+    reloadLive,
+    recover: f.recover,
+    reconcile: (session, text) => f.service.reconcile(owner, session, text),
+  };
+});
+
 test('one conditional upload preserves clientdata/bindings, backs up first and verifies read-back', async () => {
   const openedOn = '2026-12-10T01:02:03Z';
   const savedOn = '2026-12-11T04:05:06Z';
@@ -532,6 +556,10 @@ test('a finished save is reported even while another tab has an unresolved write
   const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
   assert.equal((await f.service.upload(owner, second.sessionId, later)).outcome, 'unknown');
   assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'verified');
+  await assert.rejects(f.service.upload(owner, second.sessionId, later), {
+    code: 'UPLOAD_PENDING',
+  });
+  assert.equal(f.writes.length, 2);
   assert.equal((await f.service.reconcile(owner, second.sessionId, later)).outcome, 'unchanged');
 });
 
@@ -934,6 +962,46 @@ test('a full trigger summary batch costs one session, reads a few flows at once 
   refused = flowIds[1];
   await assert.rejects(service.triggerSummaries(target), { code: 'AUTH_REQUIRED' });
   assert.ok(reads < flowIds.length, `${reads} reads after the session was refused`);
+});
+
+test('backup listing reads ambiguous targets and skips canonical backups for other flows', async () => {
+  const target = { environment: tenant, workflowId: id };
+  const files = {
+    reordered: JSON.stringify({ ...target, provider: 'flowrp', definition }),
+    duplicate: JSON.stringify({ provider: 'flowrp', ...target, definition }).replace(
+      '"workflowId":',
+      '"workflowId":"other","workflowId":',
+    ),
+    other: JSON.stringify({ provider: 'flowrp', ...target, workflowId: tenant, definition }),
+    dataverse: JSON.stringify({
+      ...target,
+      etag: 'v1',
+      clientdata: { properties: { definition } },
+    }),
+  };
+  const reads = [];
+  const service = createDocuments({
+    session: fixture().session,
+    inventory: { environment: () => ({ url: 'https://company.crm.dynamics.com' }) },
+    backupStore: {
+      list: async () => Object.keys(files).map((id) => ({ id })),
+      head: async (id) => files[id],
+      read: async (id) => {
+        reads.push(id);
+        return files[id];
+      },
+    },
+  });
+  const result = await service.listBackups({
+    account: owner,
+    environmentId: tenant,
+    flowId: `flowrp~${id}`,
+  });
+  assert.deepEqual(
+    result.backups.map((entry) => entry.id),
+    ['reordered', 'duplicate'],
+  );
+  assert.deepEqual(reads, ['reordered', 'duplicate']);
 });
 
 test('real local HTTP backup routes list matching backups newest-first, reject cross-flow or traversal reads, and never mutate held sessions', async (t) => {

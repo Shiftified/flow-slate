@@ -242,8 +242,10 @@ $ErrorActionPreference = 'Stop'
 $env:PROCESSOR_ARCHITECTURE = 'AMD64'
 $env:PROCESSOR_ARCHITEW6432 = ''
 function Get-AuthenticodeSignature { param($LiteralPath) [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'Microsoft'; Issuer = 'Microsoft' } } }
+$previousModules = $env:PSModulePath
 try { $result = & (Join-Path $env:FLOWSLATE_TEST_ROOT 'scripts/ensure-tools.ps1') -Language en }
 catch { Write-Output ('RESULT=' + $_.Exception.Message); exit 0 }
+finally { if ($env:PSModulePath -ne $previousModules) { throw 'Module path changed' } }
 Write-Output ('RESULT=' + (Test-Path -LiteralPath $result.az))
 `;
     const harness = path.join(directory, 'test.ps1');

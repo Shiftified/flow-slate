@@ -17,6 +17,7 @@
     "src/web/i18n/th.ts",
     "src/web/i18n/en.ts",
     "src/web/i18n/locales.ts",
+    "src/web/features/editor/controller.ts",
     "src/web/features/editor/graph-layout.ts",
     "src/web/features/browsing/query.ts"
   ]

@@ -808,9 +808,10 @@ test('a pasted or bookmarked FlowSlate link asks before leaving unsaved edits', 
   await paste();
   await dialog.getByRole('button').last().click();
   await expect(page).toHaveURL(new RegExp(`#/environments/${tenant}$`));
-  // Back after a pasted link is guarded like any other step.
   await page.goBack();
+  await expect(page).toHaveURL(flowUrl);
   await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  await expect(dialog).toBeHidden();
   await edit(page, JSON.stringify({ ...initial, actions: {} }));
   await page.goForward();
   await expect(dialog).toBeVisible();
