@@ -2927,6 +2927,28 @@ test('manual upload rejection excludes earlier AI work and dismissal clears reco
   expect(f.external).toEqual([]);
 });
 
+test('a missing runAfter target offers repair without claiming a provider diagnosis', async ({
+  page,
+}) => {
+  const f = await fixture(page, 'writable', false, text, {
+    rejection: { kind: 'local', code: 'RUN_AFTER_TARGET_MISSING', subject: 'Before → Missing' },
+  });
+  const submitted = JSON.stringify({
+    ...initial,
+    actions: { Before: { ...initial.actions.Before, runAfter: { Missing: ['Succeeded'] } } },
+  });
+  await edit(page, submitted);
+  await uploadEdits(page);
+  const recovery = step(page, 5);
+  await expect(recovery).toContainText('拒否された理由は不明です');
+  await expect(recovery).toContainText('Before → Missing');
+  await recovery.getByRole('button', { name: '修正依頼をコピー', exact: true }).click();
+  const prompt = await page.evaluate(() => window.testEditor.prompt);
+  expect(prompt).toContain('The reason for the rejection is unknown');
+  expect(prompt).toContain('RUN_AFTER_TARGET_MISSING');
+  expect(f.writes).toEqual([submitted]);
+});
+
 test('permission rejection does not suggest a definition repair', async ({ page }) => {
   const f = await fixture(page, 'writable', false, text, { rejection: { kind: 'permission' } });
   const manual = text.replace('original', 'manual');
