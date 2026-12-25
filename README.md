@@ -15,14 +15,14 @@ Power Automate の既存フローを、いつもの AI チャットで手早く�
 https://github.com/user-attachments/assets/490f830c-821f-4a81-9c6f-bd1cf1017e5f
 
 <p align="center">
-  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">
+  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.2.0/FlowSlate-v1.2.0.zip">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/img/download-ja-dark.png">
       <img src="docs/img/download-ja.png" alt="最新版をダウンロード（Windows）" width="372">
     </picture>
   </a>
   <br>
-  <sub>Windows 向け（v1.1.0・無料・インストール不要） · <a href="https://github.com/Shiftified/flow-slate/releases/latest">更新内容・ほかのファイルを見る</a></sub>
+  <sub>Windows 向け（v1.2.0・無料・インストール不要） · <a href="https://github.com/Shiftified/flow-slate/releases/latest">更新内容・ほかのファイルを見る</a></sub>
 </p>
 
 ## そのまま安心して始められる理由

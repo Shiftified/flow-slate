@@ -15,14 +15,14 @@
 https://github.com/user-attachments/assets/dde9375a-a461-4e6d-b4c7-40ab941df44c
 
 <p align="center">
-  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">
+  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.2.0/FlowSlate-v1.2.0.zip">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/img/download-th-dark.png">
       <img src="docs/img/download-th.png" alt="ดาวน์โหลดเวอร์ชันล่าสุด (Windows)" width="372">
     </picture>
   </a>
   <br>
-  <sub>สำหรับ Windows (v1.1.0 · ฟรี · ไม่ต้องติดตั้ง) · <a href="https://github.com/Shiftified/flow-slate/releases/latest">ดู Release Notes และไฟล์ทั้งหมด</a></sub>
+  <sub>สำหรับ Windows (v1.2.0 · ฟรี · ไม่ต้องติดตั้ง) · <a href="https://github.com/Shiftified/flow-slate/releases/latest">ดู Release Notes และไฟล์ทั้งหมด</a></sub>
 </p>
 
 ## พร้อมใช้งานได้ทันที
