@@ -57,7 +57,11 @@ function sourceIndex(text: string) {
   const properties = new Map<string, SourceProperty[]>();
   let offset = 0;
   const space = () => {
-    while (/\s/.test(text[offset] ?? '') && offset < text.length) offset++;
+    // JSON whitespace only: tab, line feed, carriage return and space.
+    for (; offset < text.length; offset++) {
+      const code = text.charCodeAt(offset);
+      if (code !== 32 && code !== 10 && code !== 13 && code !== 9) return;
+    }
   };
   const string = () => {
     const start = offset++;
@@ -68,10 +72,9 @@ function sourceIndex(text: string) {
     }
     return { start, end: offset };
   };
-  function value(path: (string | number)[]): SourceSpan {
+  function value(pointer: string): SourceSpan {
     space();
     const start = offset;
-    const pointer = jsonPointer(path);
     if (text[offset] === '{') {
       const members: SourceProperty[] = [];
       properties.set(pointer, members);
@@ -80,8 +83,7 @@ function sourceIndex(text: string) {
       while (text[offset] !== '}') {
         const key = string();
         const name = JSON.parse(text.slice(key.start, key.end)) as string;
-        const child = [...path, name];
-        const childPointer = jsonPointer(child);
+        const childPointer = `${pointer}/${escapePointer(name)}`;
         if (keys.has(childPointer)) {
           // JSON.parse keeps the last property. Do not analyze shadowed strings
           // left under an earlier duplicate object or array.
@@ -95,7 +97,7 @@ function sourceIndex(text: string) {
         keys.set(childPointer, key);
         space();
         offset++;
-        members.push({ name, key, value: value(child) });
+        members.push({ name, key, value: value(childPointer) });
         space();
         if (text[offset] !== ',') break;
         offset++;
@@ -106,7 +108,7 @@ function sourceIndex(text: string) {
       offset++;
       space();
       for (let index = 0; text[offset] !== ']'; index++) {
-        value([...path, index]);
+        value(`${pointer}/${index}`);
         space();
         if (text[offset] !== ',') break;
         offset++;
@@ -118,7 +120,7 @@ function sourceIndex(text: string) {
     values.set(pointer, span);
     return span;
   }
-  value([]);
+  value('');
   return { keys, values, properties };
 }
 
@@ -344,6 +346,9 @@ export function analyzeDefinition(text: string) {
   const names = new Set(actions.map((action) => action.name.toLowerCase()));
   for (const [pointer, span] of source.values) {
     if (text[span.start] !== '"') continue;
+    const scanned = expressionReferences(text, span);
+    if (scanned.uncertainVariables) uncertainVariables = true;
+    if (!scanned.references.length) continue;
     let parent = pointer;
     let field = '';
     let owner: ActionRecord | undefined;
@@ -354,8 +359,6 @@ export function analyzeDefinition(text: string) {
       owner = owners.get(parent);
       if (owner) break;
     }
-    const scanned = expressionReferences(text, span);
-    if (scanned.uncertainVariables) uncertainVariables = true;
     if (
       !owner ||
       !['inputs', 'expression', 'foreach', 'conditions', 'splitOn', 'recurrence'].includes(field)

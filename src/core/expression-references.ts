@@ -34,17 +34,20 @@ export function expressionRanges(value: string) {
 // or uncertain variable calls suppress unused-variable advice, not other checks.
 export function expressionReferences(text: string, span: SourceSpan) {
   const raw = text.slice(span.start, span.end);
-  const value: unknown = JSON.parse(raw);
   const references: { functionName: string; name: string; span: SourceSpan }[] = [];
+  // Every expression needs an @, written directly or as a JSON escape.
+  if (!raw.includes('@') && !raw.includes('\\')) return { references, uncertainVariables: false };
+  const value: unknown = JSON.parse(raw);
   if (typeof value !== 'string') return { references, uncertainVariables: false };
+  const regions = expressionRanges(value);
+  let uncertainVariables = regions.uncertain;
+  if (!regions.ranges.length) return { references, uncertainVariables };
   const offsets: number[] = [];
   for (let index = 1; index < raw.length - 1; ) {
     offsets.push(span.start + index);
     index += raw[index] === '\\' ? (raw[index + 1] === 'u' ? 6 : 2) : 1;
   }
   offsets.push(span.end - 1);
-  const regions = expressionRanges(value);
-  let uncertainVariables = regions.uncertain;
   for (const [start, end] of regions.ranges) {
     for (let index = start; index < end; ) {
       if (value[index] === "'") {
