@@ -110,4 +110,12 @@ function Install-AzureCli {
     } finally { if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp -Recurse -Force } }
     return $Cmd
 }
-@{ node = (Install-Node); az = (Install-AzureCli) }
+$PreviousModulePath = $env:PSModulePath
+try {
+    if ($PSVersionTable.PSEdition -ne 'Core' -and $env:SystemRoot) {
+        $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+    }
+    @{ node = (Install-Node); az = (Install-AzureCli) }
+} finally {
+    $env:PSModulePath = $PreviousModulePath
+}

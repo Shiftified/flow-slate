@@ -118,7 +118,8 @@ export function createDocuments({
   const held = new Map<string, Held>();
   /** Writes whose remote result is still unknown, by flow. Nobody may write that flow. */
   const writes = new Map<string, Write>();
-  const isIdle = (item: Held) => !writes.has(item.key);
+  const restoredAttempts = new Set<string>();
+  const isIdle = (item: Held) => !writes.has(item.key) && !restoredAttempts.has(item.key);
   const fork = (item: Held, changes: Partial<Held>, document: Partial<FlowDocument>): Held => ({
     ...item,
     replaced: false,
@@ -374,6 +375,7 @@ export function createDocuments({
     const write = writes.get(key);
     if (write) return reopen(write);
     const attempt = await flowRpAttempts?.read(key);
+    if (attempt) restoredAttempts.add(key);
     const [detail, listed] = await Promise.all([
       readFlowRp(reader, context, rpEnvironmentId, id).catch((error) => {
         if (attempt)
@@ -530,12 +532,17 @@ export function createDocuments({
         ? match
         : null;
     };
-    const saved = landed(text, item.baseline);
     const write = writes.get(item.key);
+    const ownsWrite =
+      write !== undefined && (item.write === write || item.write === null) && text === write.text;
+    const saved =
+      !write || ownsWrite || !isBase(item.baseline) ? landed(text, item.baseline) : null;
     if (write) {
       const base = write.source.baseline;
-      if (confirmUnchanged || !isBase(base) || landed(write.text, base)) writes.delete(item.key);
-      else if (!saved) return { outcome: 'unknown', document: null };
+      if ((confirmUnchanged && ownsWrite) || !isBase(base) || landed(write.text, base))
+        writes.delete(item.key);
+      else if (!saved && (ownsWrite || isBase(item.baseline)))
+        return { outcome: 'unknown', document: null };
     }
     if (saved)
       return verified(
@@ -552,9 +559,20 @@ export function createDocuments({
       );
     return isBase(item.baseline) ? unchanged(item, text) : { outcome: 'conflict', document: null };
   }
+  function parseFlowRpText(text: string) {
+    try {
+      return { ok: true, value: JSON.parse(text) as unknown };
+    } catch {
+      return { ok: false };
+    }
+  }
   function sameFlowRp(a: FlowRpAttempt['before'], b: FlowRpAttempt['before']) {
+    const left = parseFlowRpText(a.text);
+    const right = parseFlowRpText(b.text);
     return (
-      structurallyEqual(JSON.parse(a.text), JSON.parse(b.text)) &&
+      left.ok &&
+      right.ok &&
+      structurallyEqual(left.value, right.value) &&
       structurallyEqual(a.connectionReferences, b.connectionReferences)
     );
   }
@@ -605,13 +623,22 @@ export function createDocuments({
         ? submitted.definition
         : null;
     };
-    const saved = landed(text, target.before);
-    if (!attempt) writes.delete(item.key);
-    else {
-      const write = writes.get(item.key);
+    const write = writes.get(item.key);
+    const ownsAttempt =
+      attempt !== null &&
+      (write ? item.write === write || item.write === null : item.write === null) &&
+      text === attempt.submitted;
+    const saved =
+      !attempt || ownsAttempt || !sameFlowRp(target.before, current)
+        ? landed(text, target.before)
+        : null;
+    if (!attempt) {
+      restoredAttempts.delete(item.key);
+      writes.delete(item.key);
+    } else {
       const refused = write?.text === attempt.submitted && write.rejection !== null;
       if (
-        confirmUnchanged ||
+        (confirmUnchanged && ownsAttempt) ||
         refused ||
         !sameFlowRp(attempt.before, current) ||
         landed(attempt.submitted, attempt.before)
@@ -621,8 +648,10 @@ export function createDocuments({
         } catch {
           return unconfirmed(item, text);
         }
+        restoredAttempts.delete(item.key);
         writes.delete(item.key);
-      } else if (!saved) return { outcome: 'unknown', document: null };
+      } else if (!saved && (ownsAttempt || sameFlowRp(target.before, current)))
+        return { outcome: 'unknown', document: null };
     }
     if (saved) return verifiedFlowRp(item, text, saved, current);
     return sameFlowRp(target.before, current)
@@ -644,7 +673,10 @@ export function createDocuments({
     const target = item.flowRp;
     if (!target || !flowRpAttempts || item.document.capability !== 'writable')
       throw new AppError('FLOW_WRITE_PROTECTED', 409);
-    if (await flowRpAttempts.read(item.key)) throw new AppError('UPLOAD_PENDING', 409);
+    if (await flowRpAttempts.read(item.key)) {
+      restoredAttempts.add(item.key);
+      throw new AppError('UPLOAD_PENDING', 409);
+    }
     const current = await readFlowRp(reader, context, target.rpEnvironmentId, target.id);
     if (!current.allowsWrite) throw new AppError('FLOW_WRITE_PROTECTED', 409);
     if (!sameFlowRp(target.before, current)) throw new AppError('REMOTE_DRIFT', 409);

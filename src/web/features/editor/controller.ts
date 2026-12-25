@@ -138,7 +138,7 @@ export class EditorController {
   }
   private suspendedRequest: string | null = null;
   /** The text whose result is being checked: this tab's upload or reopened draft. */
-  private submitted: { version: number; text: string } | null = null;
+  private submitted: { version: number | null; text: string } | null = null;
   private readonly initialVersionId: number;
   error = '';
   errorPath: string | null = null;
@@ -503,6 +503,20 @@ export class EditorController {
     this.original.setValue(text);
     this.versionAnchored.clear();
   }
+  private checkPending(fresh: FlowDocument) {
+    if (fresh.pendingText === null) return;
+    this.document = fresh;
+    this.replaceOriginal(fresh.text);
+    this.uploadState = 'unknown';
+    this.submitted = {
+      version: this.modified.getValue() === fresh.pendingText ? this.modified.getVersionId() : null,
+      text: fresh.pendingText,
+    };
+    this.uploadError = null;
+    this.rejection = null;
+    this.awaitingUploadRepair = false;
+    throw new ApiFailure('UPLOAD_PENDING');
+  }
   importDefinition(text: string, cancelled: () => boolean) {
     if (this.document.capability === 'draft' || this.writing || this.uploadState === 'unknown')
       return Promise.resolve();
@@ -513,16 +527,7 @@ export class EditorController {
         try {
           const fresh = await this.deps.reloadLive();
           if (!this.alive || cancelled()) return;
-          if (fresh.pendingText !== null) {
-            this.document = fresh;
-            this.replaceOriginal(fresh.text);
-            this.uploadState = 'unknown';
-            this.submitted = this.capture();
-            this.uploadError = null;
-            this.rejection = null;
-            this.awaitingUploadRepair = false;
-            throw new ApiFailure('UPLOAD_PENDING');
-          }
+          this.checkPending(fresh);
           this.document = fresh;
           this.replaceOriginal(fresh.text);
           this.uploadState = 'idle';
@@ -585,16 +590,7 @@ export class EditorController {
       if (this.deps.reloadLive) {
         const fresh = await this.deps.reloadLive();
         this.check(snapshot);
-        if (fresh.pendingText !== null) {
-          this.document = fresh;
-          this.replaceOriginal(fresh.text);
-          this.uploadState = 'unknown';
-          this.submitted = this.capture();
-          this.uploadError = null;
-          this.rejection = null;
-          this.awaitingUploadRepair = false;
-          throw new ApiFailure('UPLOAD_PENDING');
-        }
+        this.checkPending(fresh);
         if (fresh.capability === 'draft') {
           this.document = fresh;
           this.replaceOriginal(fresh.text);
@@ -1075,14 +1071,30 @@ export class EditorController {
     this.changed();
   }
   private accept(result: UploadResult) {
+    const foreignPending = this.submitted !== null && this.submitted.version === null;
     this.rejection =
-      this.submitted?.version === this.modified.getVersionId() ? (result.rejection ?? null) : null;
+      !foreignPending && this.submitted?.version === this.modified.getVersionId()
+        ? (result.rejection ?? null)
+        : null;
     this.uploadState = result.outcome;
     this.uploadError = null;
-    if (result.outcome === 'verified' && result.document) {
+    if (result.outcome !== 'verified' || !result.document) return;
+    if (!foreignPending) {
       this.document = result.document;
       this.original.setValue(result.document.text);
+      return;
     }
+    const hadChanges = this.hasTextChanges;
+    this.document = result.document;
+    this.replaceOriginal(result.document.text);
+    if (hadChanges) {
+      this.uploadState = 'conflict';
+      return;
+    }
+    this.modified.setValue(result.document.text);
+    this.lastAltVersion = this.modified.getAlternativeVersionId();
+    this.versionAnchored.set(this.lastAltVersion, true);
+    this.uploadState = 'idle';
   }
   upload() {
     if (!this.writable) return Promise.resolve();

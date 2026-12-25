@@ -1,6 +1,14 @@
 import { Button, Tooltip } from '@fluentui/react-components';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router-dom';
 import { CHAT_PRESETS, customChatUrl } from '../../../contracts/ai-chat.js';
@@ -214,7 +222,7 @@ export function Editor({ account }: { account: Account }) {
       dispose();
     };
   }, [owner, environmentId, flowId, reload, queryClient]);
-  useEffect(
+  useLayoutEffect(
     () =>
       controller
         ? guard.register(() => {

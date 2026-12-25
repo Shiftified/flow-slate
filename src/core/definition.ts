@@ -153,6 +153,11 @@ export function readBackupTarget(head: string): BackupTarget | null {
       head,
     );
   if (!match) return null;
+  const remaining = head.slice(match[0].length);
+  const layout = match[1]
+    ? /^\s*,\s*"definition"\s*:\s*\{/
+    : /^\s*,\s*(?:"etag"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"clientdata"\s*:\s*\{/;
+  if (!layout.test(remaining)) return null;
   try {
     return {
       provider: match[1] ? 'flowrp' : 'dataverse',
