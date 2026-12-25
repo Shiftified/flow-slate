@@ -65,11 +65,12 @@ test('readImportedDefinition auto-detects raw FlowSlate JSON and preserves exact
   const result = readImportedDefinition(raw);
   assert.equal(result.ok, true);
   assert.equal(result.format, 'definition');
+  assert.equal('target' in result, false);
   assert.equal(result.text, raw);
   assert.deepEqual(result.definition, JSON.parse(raw));
 });
 
-test('readImportedDefinition unwraps Dataverse and Flow RP backups while ignoring wrapper metadata', () => {
+test('readImportedDefinition preserves the backup target without copying wrapper metadata into the definition', () => {
   const inner = {
     ...base,
     unknownField: { keep: 'inner' },
@@ -90,6 +91,11 @@ test('readImportedDefinition unwraps Dataverse and Flow RP backups while ignorin
   assert.deepEqual(dvResult, {
     ok: true,
     format: 'dataverse-backup',
+    target: {
+      provider: 'dataverse',
+      environment: 'https://other.crm.dynamics.com',
+      workflowId: '99999999-9999-9999-9999-999999999999',
+    },
     text: JSON.stringify(inner, null, 2),
     definition: inner,
   });
@@ -105,6 +111,11 @@ test('readImportedDefinition unwraps Dataverse and Flow RP backups while ignorin
   assert.deepEqual(rpResult, {
     ok: true,
     format: 'flowrp-backup',
+    target: {
+      provider: 'flowrp',
+      environment: 'Default-11111111-1111-1111-1111-111111111111',
+      workflowId: '88888888-8888-8888-8888-888888888888',
+    },
     text: JSON.stringify(inner, null, 2),
     definition: inner,
   });
