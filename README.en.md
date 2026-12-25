@@ -12,7 +12,7 @@
 A local Windows app for quickly updating existing Power Automate cloud flows with the AI chat you already use.
 Instead of clicking through actions one by one in the browser, describe what you want changed, verify the diff and flow diagram, and save back safely.
 
-https://github.com/user-attachments/assets/1596e091-90b6-40ee-b5c2-08768e67ef0b
+https://github.com/user-attachments/assets/846f583a-e91a-410d-84a0-21d01daf644d
 
 <p align="center">
   <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">

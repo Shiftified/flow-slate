@@ -12,7 +12,7 @@
 แอปพลิเคชันบน Windows ที่ช่วยให้คุณแก้ไข Flow ที่มีอยู่ใน Power Automate ได้รวดเร็วยิ่งขึ้น ด้วยแชต AI ที่คุณใช้งานอยู่เป็นประจำ
 แทนที่จะต้องแก้ไข Action ทีละรายการในเบราว์เซอร์ คุณสามารถบอก AI ได้เลยว่าต้องการปรับอะไร พร้อมตรวจสอบความต่างและแผนภาพ Flow ก่อนและหลังแก้ไข ก่อนบันทึกกลับไปยัง Power Automate อย่างปลอดภัย
 
-https://github.com/user-attachments/assets/649b5728-0644-4719-8566-8e1b88eadf2c
+https://github.com/user-attachments/assets/5ec3dd26-8a97-4df2-ad8a-3c4abf9be9d3
 
 <p align="center">
   <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">

@@ -12,7 +12,7 @@
 Power Automate の既存フローを、いつもの AI チャットで手早く直すための Windows アプリです。
 ブラウザー上でアクションを一つずつ手直しする代わりに、「ここをこう変えて」と AI に頼み、差分と図で確かめてから安全に反映できます。
 
-https://github.com/user-attachments/assets/9d82571d-0821-4d08-857f-9b181f58db07
+https://github.com/user-attachments/assets/490f830c-821f-4a81-9c6f-bd1cf1017e5f
 
 <p align="center">
   <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">
