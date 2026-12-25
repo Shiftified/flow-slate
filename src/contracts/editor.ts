@@ -53,6 +53,13 @@ const rejectionSchema = z.discriminatedUnion('kind', [
       parameter: z.string().optional(),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('local'),
+      code: z.literal('RUN_AFTER_TARGET_MISSING'),
+      subject: z.string(),
+    })
+    .strict(),
   z.object({ kind: z.enum(['auth', 'permission', 'missing', 'conflict', 'other']) }).strict(),
 ]);
 export type UploadRejection = z.infer<typeof rejectionSchema>;

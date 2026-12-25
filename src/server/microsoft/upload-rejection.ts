@@ -14,7 +14,15 @@ function definitionRejection(body: unknown, definition: FlowDefinition): UploadR
   const code = [inner.code, wrapped, error.code]
     .map((value) => definitionErrorCode.safeParse(value).data)
     .find((value) => value !== undefined);
-  if (!code) return { kind: 'other' };
+  if (!code) {
+    const analysis = analyzeDefinition(JSON.stringify(definition));
+    if (analysis.ok && !analysis.graphIssue) {
+      for (const issue of analysis.issues)
+        if (issue.code === 'RUN_AFTER_TARGET_MISSING')
+          return { kind: 'local', code: issue.code, subject: issue.subject };
+    }
+    return { kind: 'other' };
+  }
 
   // Never forward provider text or input values. Only identify submitted keys.
   const result: UploadRejection = { kind: 'definition', code };
