@@ -122,8 +122,8 @@ function cloud(
     return {
       open: () => service.load(account, targetEnvironment.id, flowId),
       upload: (document, text = next) => service.upload(account, document.sessionId, text),
-      reconcile: (document, acknowledgeUnchanged) =>
-        service.reconcile(account, document.sessionId, acknowledgeUnchanged),
+      reconcile: (document, acknowledgeUnchanged, text = next) =>
+        service.reconcile(account, document.sessionId, text, acknowledgeUnchanged),
     };
   }
   return {
@@ -591,7 +591,7 @@ test('checking again after a verified My flow save reports the save', async (t) 
   const checked = await service.reconcile(document);
   assert.equal(checked.outcome, 'verified');
   assert.deepEqual(JSON.parse(checked.document.text), updated);
-  f.detail.definition = original;
+  f.detail.definition = { ...original, contentVersion: '9' };
   assert.equal((await service.reconcile(document)).outcome, 'conflict');
   assert.equal(f.patches.length, 1);
 });
@@ -606,7 +606,7 @@ test('a throttled ownership list fails the open instead of presenting an owned f
   assert.equal((await service.open()).capability, 'local');
 });
 
-test('repeated checks report the same read-back conflict and leave upload locked', async (t) => {
+test('repeated checks report the same read-back conflict and never allow an upload over it', async (t) => {
   const f = cloud();
   const attempts = await attemptDirectory(t);
   const service = await f.connect(attempts());
@@ -616,7 +616,7 @@ test('repeated checks report the same read-back conflict and leave upload locked
   f.detail.definition = { ...original, contentVersion: '3' };
   assert.equal((await service.reconcile(document)).outcome, 'conflict');
   assert.equal((await service.reconcile(document)).outcome, 'conflict');
-  await assert.rejects(service.upload(document), { code: 'UPLOAD_PENDING' });
+  await assert.rejects(service.upload(document), { code: 'REMOTE_DRIFT' });
   assert.equal(f.patches.length, 1);
 });
 
@@ -691,14 +691,14 @@ test('Flow RP recurrence edits verify when the server recomputes evaluatedRecurr
   assert.equal(f.detail.definition.triggers.Recurrence.evaluatedRecurrence.interval, 2);
 
   // 2. Formatting-only upload right after stays a semantic no-op without writing.
-  const reformatted = await service.upload(document, JSON.stringify(intervalTwo, null, 2));
+  const reformatted = await service.upload(first.document, JSON.stringify(intervalTwo, null, 2));
   assert.equal(reformatted.outcome, 'verified');
   assert.equal(f.patches.length, 1);
 
   // 3. Subsequent Compose edit still applies cleanly against the updated remote baseline.
   const composeEdit = structuredClone(intervalTwo);
   composeEdit.actions.Save.inputs = 'edited-after-recurrence';
-  const third = await service.upload(document, JSON.stringify(composeEdit));
+  const third = await service.upload(reformatted.document, JSON.stringify(composeEdit));
   assert.equal(third.outcome, 'verified');
   assert.equal(f.patches.length, 2);
 
@@ -706,7 +706,7 @@ test('Flow RP recurrence edits verify when the server recomputes evaluatedRecurr
   const reverted = structuredClone(initialDefinition);
   reverted.actions.Save.inputs = 'edited-after-recurrence';
   reverted.triggers.Recurrence.evaluatedRecurrence.interval = 2;
-  const fourth = await service.upload(document, JSON.stringify(reverted));
+  const fourth = await service.upload(third.document, JSON.stringify(reverted));
   assert.equal(fourth.outcome, 'verified');
   assert.equal(f.patches.length, 3);
   assert.equal(f.detail.definition.triggers.Recurrence.evaluatedRecurrence.interval, 1);

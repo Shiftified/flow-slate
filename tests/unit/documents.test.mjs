@@ -194,7 +194,7 @@ test('service-added evaluatedRecurrence verifies, keeps submitted text and updat
   assert.equal(result.document.pendingText, null);
   const edited = { ...scheduled, actions: JSON.parse(next).actions };
   assert.equal(
-    (await f.service.upload(owner, doc.sessionId, JSON.stringify(edited))).outcome,
+    (await f.service.upload(owner, result.document.sessionId, JSON.stringify(edited))).outcome,
     'verified',
   );
   assert.equal(f.writes.length, 2);
@@ -239,7 +239,7 @@ test('reconciliation accepts the same service supplement without another write',
   const submitted = JSON.stringify(scheduled);
   assert.equal((await f.service.upload(owner, doc.sessionId, submitted)).outcome, 'unknown');
   f.recover();
-  const result = await f.service.reconcile(owner, doc.sessionId);
+  const result = await f.service.reconcile(owner, doc.sessionId, submitted);
   assert.equal(result.outcome, 'verified');
   assert.equal(result.document.text, submitted);
   assert.equal(f.writes.length, 1);
@@ -256,7 +256,10 @@ test('a previously stored supplement cannot verify a rejected or unchanged lost 
     const result = await f.service.upload(owner, doc.sessionId, JSON.stringify(scheduled));
     assert.equal(result.outcome, mode === 'reject' ? 'unchanged' : 'unknown');
     if (mode === 'lostUnchanged')
-      assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'unchanged');
+      assert.equal(
+        (await f.service.reconcile(owner, doc.sessionId, JSON.stringify(scheduled))).outcome,
+        'unchanged',
+      );
     assert.equal(f.writes.length, 1);
   }
 });
@@ -307,7 +310,7 @@ test('service supplement never masks meaningful read-back differences', async ()
     const doc = await f.service.load(owner, tenant, id);
     const text = JSON.stringify(submitted);
     assert.equal((await f.service.upload(owner, doc.sessionId, text)).outcome, 'conflict');
-    await assert.rejects(f.service.upload(owner, doc.sessionId, text), { code: 'UPLOAD_PENDING' });
+    await assert.rejects(f.service.upload(owner, doc.sessionId, text), { code: 'REMOTE_DRIFT' });
     assert.equal(f.writes.length, 1);
   }
 });
@@ -395,7 +398,7 @@ test('unknown result blocks another write until explicit reconciliation', async 
   assert.equal((await f.service.upload(owner, doc.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'UPLOAD_PENDING' });
   f.recover();
-  assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, doc.sessionId, next)).outcome, 'verified');
   assert.equal(f.writes.length, 1);
 });
 
@@ -411,29 +414,84 @@ test('another editor or reopening the same flow cannot bypass an unresolved writ
   assert.deepEqual(JSON.parse(reopened.text), definition);
   f.recover();
   // The stored edit belongs to the first editor. The second draft was never sent.
-  assert.deepEqual(await f.service.reconcile(owner, second.sessionId), {
+  const draft = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, second.sessionId, draft), {
     outcome: 'conflict',
     document: null,
   });
-  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'verified');
   await assert.rejects(f.service.upload(owner, second.sessionId, next), { code: 'REMOTE_DRIFT' });
   assert.equal(f.writes.length, 1);
 });
 
-test('checking again after a verified save reports the save until another upload starts', async () => {
+test('checking again after a verified save reports the save and never a later draft that was not sent', async () => {
   const f = fixture();
   const first = await f.service.load(owner, tenant, id);
   assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'verified');
-  const checked = await f.service.reconcile(owner, first.sessionId);
+  const checked = await f.service.reconcile(owner, first.sessionId, next);
   assert.equal(checked.outcome, 'verified');
   assert.deepEqual(JSON.parse(checked.document.text), JSON.parse(next));
+  const unsent = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, checked.document.sessionId, unsent), {
+    outcome: 'unchanged',
+    document: null,
+  });
+  assert.equal(f.writes.length, 1);
+});
 
-  f.change({ componentstate: 1 });
-  await assert.rejects(f.service.upload(owner, first.sessionId, JSON.stringify(definition)), {
+test('a rejection is reported only for the text that was refused', async () => {
+  const f = fixture(
+    Response.json({ error: { code: 'InvalidTemplate', message: 'private' } }, { status: 400 }),
+  );
+  const doc = await f.service.load(owner, tenant, id);
+  assert.ok((await f.service.upload(owner, doc.sessionId, next)).rejection);
+  assert.ok((await f.service.reconcile(owner, doc.sessionId, next)).rejection);
+  const corrected = JSON.stringify({ ...definition, contentVersion: '2' });
+  assert.deepEqual(await f.service.reconcile(owner, doc.sessionId, corrected), {
+    outcome: 'unchanged',
+    document: null,
+  });
+});
+
+test('two tabs that sent the same text both learn that it is stored', async () => {
+  const f = fixture('unknown');
+  const tabs = [await f.service.load(owner, tenant, id), await f.service.load(owner, tenant, id)];
+  assert.equal((await f.service.upload(owner, tabs[0].sessionId, next)).outcome, 'unknown');
+  await assert.rejects(f.service.upload(owner, tabs[1].sessionId, next), {
+    code: 'UPLOAD_PENDING',
+  });
+  f.recover();
+  for (const tab of tabs)
+    assert.equal((await f.service.reconcile(owner, tab.sessionId, next)).outcome, 'verified');
+  assert.equal(f.writes.length, 1);
+});
+
+test('32 saved tabs all stay open and settled writes leave nothing behind', async () => {
+  const f = fixture();
+  const tabs = [];
+  for (let i = 0; i < 32; i += 1) tabs.push(await f.service.load(owner, tenant, `flowrp~${id}`));
+  const saved = await f.service.load(owner, tenant, id);
+  await f.service.upload(owner, saved.sessionId, next);
+  // Only the oldest tab made room for the 33rd flow. The save itself took no place.
+  await assert.rejects(f.service.reconcile(owner, tabs[0].sessionId, next), {
+    code: 'DOCUMENT_EXPIRED',
+  });
+  await assert.rejects(f.service.upload(owner, tabs[1].sessionId, next), {
     code: 'FLOW_WRITE_PROTECTED',
   });
-  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'unchanged');
-  assert.equal(f.writes.length, 1);
+
+  const g = fixture('unknown');
+  const sender = await g.service.load(owner, tenant, id);
+  await g.service.upload(owner, sender.sessionId, next);
+  const reopened = [];
+  for (let i = 0; i < 40; i += 1) reopened.push(await g.service.load(owner, tenant, id));
+  g.recover();
+  await g.service.reconcile(owner, reopened.at(-1).sessionId, next);
+  g.service.clearIdle();
+  for (const tab of [sender, ...reopened])
+    await assert.rejects(g.service.reconcile(owner, tab.sessionId, next), {
+      code: 'DOCUMENT_EXPIRED',
+    });
 });
 
 test('a lost write that never landed leaves each tab its own drift baseline', async () => {
@@ -444,9 +502,12 @@ test('a lost write that never landed leaves each tab its own drift baseline', as
     assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
     const reopened = await f.service.load(owner, tenant, id);
     assert.equal(reopened.pendingText, next);
-    assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'unchanged');
+    assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'unchanged');
     if (checksFirst)
-      assert.equal((await f.service.reconcile(owner, reopened.sessionId)).outcome, 'unchanged');
+      assert.equal(
+        (await f.service.reconcile(owner, reopened.sessionId, next)).outcome,
+        'unchanged',
+      );
     f.respond('success');
     assert.equal((await f.service.upload(owner, first.sessionId, later)).outcome, 'verified');
     if (checksFirst)
@@ -454,7 +515,7 @@ test('a lost write that never landed leaves each tab its own drift baseline', as
         code: 'REMOTE_DRIFT',
       });
     else
-      assert.deepEqual(await f.service.reconcile(owner, reopened.sessionId), {
+      assert.deepEqual(await f.service.reconcile(owner, reopened.sessionId, next), {
         outcome: 'conflict',
         document: null,
       });
@@ -470,8 +531,8 @@ test('a finished save is reported even while another tab has an unresolved write
   f.respond('lostUnchanged');
   const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
   assert.equal((await f.service.upload(owner, second.sessionId, later)).outcome, 'unknown');
-  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'verified');
-  assert.equal((await f.service.reconcile(owner, second.sessionId)).outcome, 'unchanged');
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, second.sessionId, later)).outcome, 'unchanged');
 });
 
 test('tabs reopening an unresolved write stop sharing a drift baseline once it is verified', async () => {
@@ -480,15 +541,15 @@ test('tabs reopening an unresolved write stop sharing a drift baseline once it i
   assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
   const reopened = await f.service.load(owner, tenant, id);
   f.recover();
-  const settled = await f.service.reconcile(owner, reopened.sessionId);
+  const settled = await f.service.reconcile(owner, reopened.sessionId, next);
   assert.equal(settled.outcome, 'verified');
-  const other = await f.service.reconcile(owner, first.sessionId);
+  const other = await f.service.reconcile(owner, first.sessionId, next);
   assert.equal(other.outcome, 'verified');
 
   const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
   await f.service.upload(owner, settled.document.sessionId, later);
   f.recover();
-  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'conflict');
+  assert.equal((await f.service.reconcile(owner, first.sessionId, next)).outcome, 'conflict');
   await assert.rejects(f.service.upload(owner, other.document.sessionId, next), {
     code: 'REMOTE_DRIFT',
   });
@@ -517,7 +578,9 @@ test('loading beyond the idle limit evicts the oldest untouched session and pres
   });
   const newest = await loadIdle();
 
-  await assert.rejects(f.service.reconcile(owner, oldest.sessionId), { code: 'DOCUMENT_EXPIRED' });
+  await assert.rejects(f.service.reconcile(owner, oldest.sessionId, next), {
+    code: 'DOCUMENT_EXPIRED',
+  });
   await assert.rejects(f.service.upload(owner, oldest.sessionId, next), {
     code: 'DOCUMENT_EXPIRED',
   });
@@ -527,35 +590,24 @@ test('loading beyond the idle limit evicts the oldest untouched session and pres
     });
   }
   f.recover();
-  assert.equal((await f.service.reconcile(owner, pending.sessionId)).outcome, 'verified');
+  assert.equal((await f.service.reconcile(owner, pending.sessionId, next)).outcome, 'verified');
   assert.equal(f.writes.length, 1);
 });
 
-test('pruning and clearIdle preserve locked conflicts and pending reconciliations', async () => {
-  for (const [mode, outcome] of [
-    ['unknown', 'unknown'],
-    ['mismatch', 'conflict'],
-  ]) {
-    const f = fixture(mode);
-    const protectedDoc = await f.service.load(owner, tenant, id);
-    assert.equal((await f.service.upload(owner, protectedDoc.sessionId, next)).outcome, outcome);
-
-    let idle;
-    for (let i = 0; i < 33; i += 1) idle = await f.service.load(owner, tenant, `flowrp~${id}`);
-    f.service.clearIdle();
-    await assert.rejects(f.service.upload(owner, idle.sessionId, next), {
-      code: 'DOCUMENT_EXPIRED',
-    });
-    await assert.rejects(f.service.upload(owner, protectedDoc.sessionId, next), {
-      code: 'UPLOAD_PENDING',
-    });
-    f.recover();
-    assert.equal(
-      (await f.service.reconcile(owner, protectedDoc.sessionId)).outcome,
-      mode === 'unknown' ? 'verified' : 'conflict',
-    );
-    assert.equal(f.writes.length, 1);
-  }
+test('pruning and clearIdle preserve pending reconciliations', async () => {
+  const f = fixture('unknown');
+  const pending = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, pending.sessionId, next)).outcome, 'unknown');
+  let idle;
+  for (let i = 0; i < 33; i += 1) idle = await f.service.load(owner, tenant, `flowrp~${id}`);
+  f.service.clearIdle();
+  await assert.rejects(f.service.upload(owner, idle.sessionId, next), { code: 'DOCUMENT_EXPIRED' });
+  await assert.rejects(f.service.upload(owner, pending.sessionId, next), {
+    code: 'UPLOAD_PENDING',
+  });
+  f.recover();
+  assert.equal((await f.service.reconcile(owner, pending.sessionId, next)).outcome, 'verified');
+  assert.equal(f.writes.length, 1);
 });
 
 test('rejection stays unchanged and a mismatched read-back remains a conflict', async () => {
@@ -569,7 +621,7 @@ test('rejection stays unchanged and a mismatched read-back remains a conflict', 
     assert.equal(f.writes.length, 1);
     if (mode === 'mismatch')
       await assert.rejects(f.service.upload(owner, doc.sessionId, next), {
-        code: 'UPLOAD_PENDING',
+        code: 'REMOTE_DRIFT',
       });
   }
 });
@@ -649,7 +701,7 @@ test('a lost response and an unchanged immediate read remain unknown until expli
   const doc = await f.service.load(owner, tenant, id);
   assert.equal((await f.service.upload(owner, doc.sessionId, next)).outcome, 'unknown');
   await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'UPLOAD_PENDING' });
-  assert.equal((await f.service.reconcile(owner, doc.sessionId)).outcome, 'unchanged');
+  assert.equal((await f.service.reconcile(owner, doc.sessionId, next)).outcome, 'unchanged');
   assert.equal(f.writes.length, 1);
 });
 test('write session prevents auth mutation and releases the guard after failure', async () => {

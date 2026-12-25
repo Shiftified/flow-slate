@@ -109,11 +109,11 @@ export const api = {
     }),
   upload: (account: string, sessionId: string, text: string) =>
     request(ROUTES.upload, uploadResultSchema, post({ account, sessionId, text })),
-  reconcile: (account: string, sessionId: string, acknowledgeUnchanged?: true) =>
+  reconcile: (account: string, sessionId: string, text: string, acknowledgeUnchanged?: true) =>
     request(
       ROUTES.reconcile,
       uploadResultSchema,
-      post({ account, sessionId, acknowledgeUnchanged }),
+      post({ account, sessionId, text, acknowledgeUnchanged }),
     ),
   session: (signal?: AbortSignal) =>
     request(ROUTES.session, sessionSchema, { signal: signal ?? null }),

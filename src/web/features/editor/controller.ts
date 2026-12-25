@@ -57,7 +57,7 @@ type Dependencies = {
   open: (url: string) => void;
   download: (filename: string, text: string) => void;
   upload: (id: string, text: string) => Promise<UploadResult>;
-  reconcile: (id: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
+  reconcile: (id: string, text: string, acknowledgeUnchanged?: true) => Promise<UploadResult>;
   reloadLive?: () => Promise<FlowDocument>;
 };
 type Explanation = Pick<PatchEnvelope, 'summary' | 'messageMarkdown'>;
@@ -137,7 +137,8 @@ export class EditorController {
       : null;
   }
   private suspendedRequest: string | null = null;
-  private submittedVersion: number | null = null;
+  /** The text whose result is being checked: this tab's upload or reopened draft. */
+  private submitted: { version: number; text: string } | null = null;
   private readonly initialVersionId: number;
   error = '';
   errorPath: string | null = null;
@@ -179,7 +180,7 @@ export class EditorController {
     this.versionAnchored.set(this.lastAltVersion, true);
     if (document.pendingText !== null) {
       this.uploadState = 'unknown';
-      this.submittedVersion = modified.getVersionId();
+      this.submitted = { version: modified.getVersionId(), text: modified.getValue() };
     }
     this.subscription = modified.onDidChangeContent((event) => {
       this.appliedLocations = [];
@@ -350,7 +351,7 @@ export class EditorController {
   }
   get hasTextChanges() {
     if (this.dirty) return true;
-    if (this.uploadState === 'verified' && this.submittedVersion === this.modified.getVersionId())
+    if (this.uploadState === 'verified' && this.submitted?.version === this.modified.getVersionId())
       return false;
     return this.modified.getValue() !== this.original.getValue();
   }
@@ -516,6 +517,7 @@ export class EditorController {
             this.document = fresh;
             this.replaceOriginal(fresh.text);
             this.uploadState = 'unknown';
+            this.submitted = this.capture();
             this.uploadError = null;
             this.rejection = null;
             this.awaitingUploadRepair = false;
@@ -587,6 +589,7 @@ export class EditorController {
           this.document = fresh;
           this.replaceOriginal(fresh.text);
           this.uploadState = 'unknown';
+          this.submitted = this.capture();
           this.uploadError = null;
           this.rejection = null;
           this.awaitingUploadRepair = false;
@@ -1073,7 +1076,7 @@ export class EditorController {
   }
   private accept(result: UploadResult) {
     this.rejection =
-      this.submittedVersion === this.modified.getVersionId() ? (result.rejection ?? null) : null;
+      this.submitted?.version === this.modified.getVersionId() ? (result.rejection ?? null) : null;
     this.uploadState = result.outcome;
     this.uploadError = null;
     if (result.outcome === 'verified' && result.document) {
@@ -1085,7 +1088,7 @@ export class EditorController {
     if (!this.writable) return Promise.resolve();
     return this.run(async () => {
       const snapshot = this.capture();
-      this.submittedVersion = snapshot.version;
+      this.submitted = snapshot;
       this.rejection = null;
       this.writing = true;
       this.uploadState = 'idle';
@@ -1126,11 +1129,16 @@ export class EditorController {
     });
   }
   reconcile(acknowledgeUnchanged?: true) {
-    if (this.uploadState !== 'unknown') return Promise.resolve();
+    const { submitted } = this;
+    if (this.uploadState !== 'unknown' || !submitted) return Promise.resolve();
     return this.run(async () => {
       this.uploadError = null;
       try {
-        const result = await this.deps.reconcile(this.document.sessionId, acknowledgeUnchanged);
+        const result = await this.deps.reconcile(
+          this.document.sessionId,
+          submitted.text,
+          acknowledgeUnchanged,
+        );
         if (this.alive) this.accept(result);
       } catch (error) {
         if (!this.alive) return;

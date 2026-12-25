@@ -159,7 +159,8 @@ export function Editor({ account }: { account: Account }) {
             },
             download: (filename, text) => downloadTextFile(filename, text),
             upload: (id, text) => api.upload(owner, id, text),
-            reconcile: (id, acknowledgeUnchanged) => api.reconcile(owner, id, acknowledgeUnchanged),
+            reconcile: (id, text, acknowledgeUnchanged) =>
+              api.reconcile(owner, id, text, acknowledgeUnchanged),
             reloadLive: () =>
               api.document(owner, environmentId, flowId, AbortSignal.timeout(15000)),
           },

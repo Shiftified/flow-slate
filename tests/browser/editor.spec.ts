@@ -972,8 +972,13 @@ test('a local-only provider flow can reconcile a pending upload without retrying
   await expect(readBack).toHaveCount(0);
   await expect(upload).toHaveCount(0);
   expect(f.reconciliations).toEqual([
-    { account: `${tenant}:person@example.test`, sessionId: id },
-    { account: `${tenant}:person@example.test`, sessionId: id, acknowledgeUnchanged: true },
+    { account: `${tenant}:person@example.test`, sessionId: id, text: pendingText },
+    {
+      account: `${tenant}:person@example.test`,
+      sessionId: id,
+      text: pendingText,
+      acknowledgeUnchanged: true,
+    },
   ]);
   expect(f.writes).toHaveLength(0);
   expect(await exported(page)).toBe(pendingText);

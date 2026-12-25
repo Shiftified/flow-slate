@@ -126,6 +126,7 @@ export function applicationRoutes(
               return documents.reconcile(
                 value.account,
                 value.sessionId,
+                value.text,
                 value.acknowledgeUnchanged,
               );
             },
