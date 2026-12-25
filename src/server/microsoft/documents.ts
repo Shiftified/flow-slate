@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { guidSchema } from '../../contracts/browsing.js';
@@ -19,6 +19,7 @@ import {
   type FlowDefinition,
   isRecord,
   matchesBackupTarget,
+  readBackupTarget,
   readDefinition,
   readImportedDefinition,
   structurallyEqual,
@@ -32,6 +33,7 @@ import {
   canWriteFlowRp,
   flowRpDesignDefinition,
   flowRpResource,
+  isFlowRpForbidden,
   isSharedFlowRp,
   listFlowRp,
   readFlowRp,
@@ -54,6 +56,7 @@ const rowSchema = z.object({
   '@odata.etag': z.string().regex(/^(?:W\/)?"[^"\r\n]+"$/),
 });
 const MAX_IDLE_HELD = 32;
+const BACKUP_HEAD_BYTES = 1024;
 type Remote = Pick<FlowDocument, 'state' | 'modifiedOn'> & {
   connectionReferences: NonNullable<FlowDocument['connectionReferences']>;
   name: string;
@@ -84,6 +87,9 @@ type Held = {
   document: FlowDocument;
   pending: { text: string; rejection: UploadRejection | null } | null;
   locked: boolean;
+  lastUpload: 'none' | 'sent' | 'saved';
+  /** The session this one replaced after a verified save. */
+  previous?: string;
 };
 
 export function createDocuments({
@@ -236,6 +242,8 @@ export function createDocuments({
       for (const entry of entries) {
         let raw: string;
         try {
+          const written = readBackupTarget(await backupStore.head(entry.id));
+          if (written && !matchesBackupTarget(written, target)) continue;
           raw = await backupStore.read(entry.id);
         } catch (error) {
           if (
@@ -329,7 +337,19 @@ export function createDocuments({
           };
         throw error;
       }),
-      flowRpAttempts ? findFlowRp(context, rpEnvironmentId, id).catch(() => undefined) : undefined,
+      flowRpAttempts
+        ? findFlowRp(context, rpEnvironmentId, id).catch((error) => {
+            // A refused list cannot grant ownership. An outage says nothing about it.
+            if (
+              !attempt &&
+              error instanceof AppError &&
+              error.code === 'MICROSOFT_UNAVAILABLE' &&
+              !isFlowRpForbidden(error)
+            )
+              throw error;
+            return undefined;
+          })
+        : undefined,
     ]);
     const before = attempt?.before ?? detail;
     const parsedBefore = attempt ? readDefinition(before.text) : null;
@@ -360,6 +380,7 @@ export function createDocuments({
       document,
       pending: attempt ? { text: attempt.submitted, rejection: null } : null,
       locked: attempt != null,
+      lastUpload: 'none',
     };
   }
   async function load(
@@ -404,6 +425,7 @@ export function createDocuments({
         document,
         pending: null,
         locked: false,
+        lastUpload: 'none',
       };
       return item;
     });
@@ -456,10 +478,13 @@ export function createDocuments({
       );
       item.pending = null;
       item.locked = false;
+      item.lastUpload = 'saved';
       pruneHeld();
       return { outcome: 'verified', document: item.document };
     }
     if (unchanged) {
+      if (pending === null && item.lastUpload === 'saved')
+        return { outcome: 'verified', document: item.document };
       if (!confirmUnchanged) return { outcome: 'unknown', document: null };
       const rejection = item.pending?.rejection;
       item.pending = null;
@@ -487,7 +512,8 @@ export function createDocuments({
     if (!target || !flowRpAttempts) throw new AppError('FLOW_WRITE_PROTECTED', 409);
     const attempt = await flowRpAttempts.read(target.key).catch(() => undefined);
     if (attempt === undefined) return { outcome: 'unknown', document: null };
-    if (!attempt) return { outcome: item.locked ? 'conflict' : 'unchanged', document: null };
+    if (!attempt && item.lastUpload !== 'saved')
+      return { outcome: item.locked ? 'conflict' : 'unchanged', document: null };
     let current: Awaited<ReturnType<typeof readFlowRp>>;
     try {
       current = await readFlowRp(reader, context, target.rpEnvironmentId, target.id);
@@ -495,6 +521,10 @@ export function createDocuments({
     } catch {
       return unconfirmed(item);
     }
+    if (!attempt)
+      return sameFlowRp(target.before, current)
+        ? { outcome: 'verified', document: item.document }
+        : { outcome: 'conflict', document: null };
     const submitted = readDefinition(attempt.submitted);
     if (!submitted.ok || !current.validReferences) return { outcome: 'unknown', document: null };
     const unchanged = sameFlowRp(attempt.before, current);
@@ -527,6 +557,7 @@ export function createDocuments({
         summarizeConnectionReferences(current.connectionReferences, submitted.definition),
       );
       item.locked = false;
+      item.lastUpload = 'saved';
       pruneHeld();
       return { outcome: 'verified', document: item.document };
     }
@@ -569,6 +600,7 @@ export function createDocuments({
         },
         summarizeConnectionReferences(current.connectionReferences, parsed.definition),
       );
+      item.lastUpload = 'saved';
       return { outcome: 'verified', document: item.document };
     }
     await backup({
@@ -593,6 +625,7 @@ export function createDocuments({
       submitted: parsed.text,
     });
     item.pending = { text: parsed.text, rejection: null };
+    item.lastUpload = 'sent';
     item.locked = true;
     item.document = { ...item.document, pendingText: parsed.text };
     touch(item.document.sessionId, item);
@@ -606,12 +639,45 @@ export function createDocuments({
     );
     return observeFlowRp(item, context, false);
   }
+  // Tabs that reopened a pending write share its session. Each one that learns
+  // of the save continues in its own, or a later save in one tab would move the
+  // baseline that protects the others.
+  function deliver(item: Held, result: UploadResult): UploadResult {
+    if (result.outcome !== 'verified') return result;
+    const document = { ...item.document, sessionId: randomUUID() };
+    if (item.previous) held.delete(item.previous);
+    held.set(document.sessionId, {
+      ...item,
+      ...(item.flowRp ? { flowRp: { ...item.flowRp } } : {}),
+      document,
+      lastUpload: 'none',
+      previous: item.document.sessionId,
+    });
+    pruneHeld();
+    return { outcome: 'verified', document };
+  }
   async function upload(account: string, id: string, text: string): Promise<UploadResult> {
+    try {
+      return await uploadOnce(account, id, text);
+    } catch (error) {
+      // Without a write there is no result to check, only a sign-in to repair.
+      if (
+        error instanceof AppError &&
+        error.code === 'CLI_FAILED' &&
+        held.get(id)?.lastUpload === 'none'
+      )
+        throw new AppError('AUTH_REQUIRED', 401);
+      throw error;
+    }
+  }
+  async function uploadOnce(account: string, id: string, text: string): Promise<UploadResult> {
     const parsed = readDefinition(text);
     if (!parsed.ok) throw new AppError('DOCUMENT_INVALID');
+    const item = held.get(id);
+    if (item && item.pending === null) item.lastUpload = 'none';
     return session.withSession(async (context) => {
       const item = get(id, account, context);
-      if (item.flowRp) return uploadFlowRp(item, context, parsed);
+      if (item.flowRp) return deliver(item, await uploadFlowRp(item, context, parsed));
       if (!item.workflowId || !item.baseline || item.document.capability !== 'writable')
         throw new AppError('FLOW_WRITE_PROTECTED', 409);
       if (
@@ -644,6 +710,7 @@ export function createDocuments({
       const bearer = await context.token(item.environment);
       await context.assertCurrent();
       item.pending = { text, rejection: null };
+      item.lastUpload = 'sent';
       item.document = { ...item.document, pendingText: text };
       item.locked = true;
       touch(id, item);
@@ -666,9 +733,9 @@ export function createDocuments({
         item.pending.rejection = await readUploadRejection(response, parsed.definition);
       } catch {
         // The result is classified only by fresh remote evidence below.
-        return observe(item, context, false);
+        return deliver(item, await observe(item, context, false));
       }
-      return observe(item, context, item.pending.rejection !== null);
+      return deliver(item, await observe(item, context, item.pending.rejection !== null));
     }, true);
   }
   const reconcile = (account: string, id: string, acknowledgeUnchanged = false) =>
@@ -687,10 +754,13 @@ export function createDocuments({
       const result = item.flowRp
         ? await observeFlowRp(pending ?? item, context, acknowledgeUnchanged)
         : await observe(pending ?? item, context);
-      // Another editor can reconcile the remote state, but its draft did not cause the rejection.
-      return pending && pending !== item && result.rejection
-        ? { outcome: result.outcome, document: result.document }
-        : result;
+      if (!pending || pending === item) return deliver(item, result);
+      // The write came from another editor. Neither its rejection nor its saved
+      // document describes this draft, and adopting its base would hide that edit.
+      return {
+        outcome: result.outcome === 'verified' ? 'conflict' : result.outcome,
+        document: null,
+      };
     }, true);
   return {
     load,
@@ -738,6 +808,19 @@ export function localBackupStore(directory: string) {
         savedAt: new Date(ms).toISOString(),
         size,
       }));
+    },
+    async head(id: string): Promise<string> {
+      const file = await open(path.join(directory, backupIdSchema.parse(id))).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          throw new AppError('NOT_FOUND', 404);
+        throw error;
+      });
+      try {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(BACKUP_HEAD_BYTES), 0);
+        return buffer.toString('utf8', 0, bytesRead);
+      } finally {
+        await file.close();
+      }
     },
     async read(id: string): Promise<string> {
       backupIdSchema.parse(id);

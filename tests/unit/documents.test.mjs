@@ -8,6 +8,7 @@ import { uploadResultSchema } from '../../.cache/node/contracts/editor.js';
 import { ROUTES } from '../../.cache/node/contracts/protocol.js';
 import { applicationRoutes } from '../../.cache/node/server/application.js';
 import { createSession } from '../../.cache/node/server/auth/session.js';
+import { AppError } from '../../.cache/node/server/errors.js';
 import { createHttpServer } from '../../.cache/node/server/http.js';
 import {
   createDocuments,
@@ -53,15 +54,18 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
   const reads = [];
   const writes = [];
   const backups = [];
+  let tokenFailure = false;
   const session = createSession({
     tenantId: tenant,
     save: async () => {},
-    run: async (args) =>
-      args[1] === 'get-access-token'
-        ? {
-            accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
-          }
-        : { tenantId: tenant, user: { name: 'person@example.test' } },
+    run: async (args) => {
+      if (args[1] !== 'get-access-token')
+        return { tenantId: tenant, user: { name: 'person@example.test' } };
+      if (tokenFailure) throw new AppError('CLI_FAILED', 503);
+      return {
+        accessToken: `test.${Buffer.from(JSON.stringify({ tid: tenant, oid: id })).toString('base64url')}.test`,
+      };
+    },
   });
   let flowRpDef = definition;
   const fetchImpl = async (url, options) => {
@@ -123,6 +127,9 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
     writes,
     backups,
     oldClient,
+    failTokens: () => {
+      tokenFailure = true;
+    },
     change: (value) => {
       row = { ...row, ...value };
     },
@@ -400,8 +407,60 @@ test('another editor or reopening the same flow cannot bypass an unresolved writ
   assert.equal(reopened.pendingText, next);
   assert.deepEqual(JSON.parse(reopened.text), definition);
   f.recover();
-  assert.equal((await f.service.reconcile(owner, second.sessionId)).outcome, 'verified');
+  // The stored edit belongs to the first editor. The second draft was never sent.
+  assert.deepEqual(await f.service.reconcile(owner, second.sessionId), {
+    outcome: 'conflict',
+    document: null,
+  });
+  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'verified');
+  await assert.rejects(f.service.upload(owner, second.sessionId, next), { code: 'REMOTE_DRIFT' });
   assert.equal(f.writes.length, 1);
+});
+
+test('checking again after a verified save reports the save until another upload starts', async () => {
+  const f = fixture();
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'verified');
+  const checked = await f.service.reconcile(owner, first.sessionId);
+  assert.equal(checked.outcome, 'verified');
+  assert.deepEqual(JSON.parse(checked.document.text), JSON.parse(next));
+
+  f.change({ componentstate: 1 });
+  await assert.rejects(f.service.upload(owner, first.sessionId, JSON.stringify(definition)), {
+    code: 'FLOW_WRITE_PROTECTED',
+  });
+  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'unchanged');
+  assert.equal(f.writes.length, 1);
+});
+
+test('tabs sharing an unresolved write stop sharing a drift baseline once it is verified', async () => {
+  const f = fixture('unknown');
+  const first = await f.service.load(owner, tenant, id);
+  assert.equal((await f.service.upload(owner, first.sessionId, next)).outcome, 'unknown');
+  const reopened = await f.service.load(owner, tenant, id);
+  assert.equal(reopened.sessionId, first.sessionId);
+  f.recover();
+  const settled = await f.service.reconcile(owner, reopened.sessionId);
+  assert.equal(settled.outcome, 'verified');
+  const other = await f.service.reconcile(owner, first.sessionId);
+  assert.equal(other.outcome, 'verified');
+
+  const later = JSON.stringify({ ...definition, actions: { Later: { type: 'Compose' } } });
+  await f.service.upload(owner, settled.document.sessionId, later);
+  f.recover();
+  assert.equal((await f.service.reconcile(owner, first.sessionId)).outcome, 'conflict');
+  await assert.rejects(f.service.upload(owner, other.document.sessionId, next), {
+    code: 'REMOTE_DRIFT',
+  });
+  assert.equal(f.writes.length, 2);
+});
+
+test('a token failure before the write asks for sign-in instead of an unknown result', async () => {
+  const f = fixture();
+  const doc = await f.service.load(owner, tenant, id);
+  f.failTokens();
+  await assert.rejects(f.service.upload(owner, doc.sessionId, next), { code: 'AUTH_REQUIRED' });
+  assert.equal(f.writes.length, 0);
 });
 
 test('loading beyond the idle limit evicts the oldest untouched session and preserves a pending write', async () => {

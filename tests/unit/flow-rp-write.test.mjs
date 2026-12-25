@@ -48,7 +48,7 @@ function cloud(
   const patches = [];
   let backupEffect = () => {};
   let responseMode = 'success';
-  let listFailure = false;
+  let listFailure = 0;
   let delayed;
   const fetchAzure = async (input, options) => {
     const url = new URL(input);
@@ -66,7 +66,7 @@ function cloud(
     if (options.method === 'GET') {
       if (url.pathname.endsWith('/flows')) {
         reads.push('flows');
-        if (listFailure) return new Response(null, { status: 403 });
+        if (listFailure) return new Response(null, { status: listFailure });
         const rows =
           url.searchParams.get('$filter') === "properties/sharedUserType eq 'Owner'"
             ? shared
@@ -132,8 +132,8 @@ function cloud(
     detail,
     reads,
     patches,
-    failLists: () => {
-      listFailure = true;
+    failLists: (status = 403) => {
+      listFailure = status;
     },
     onBackup: (effect) => {
       backupEffect = effect;
@@ -563,6 +563,30 @@ test('explicit acknowledgement of the unchanged remote permits a new user-initia
   assert.equal((await service.upload(document)).outcome, 'verified');
   assert.equal(f.patches.length, 2);
   assert.deepEqual(f.patches[1].body.properties.definition, updated);
+});
+
+test('checking again after a verified My flow save reports the save', async (t) => {
+  const attempts = await attemptDirectory(t);
+  const f = cloud();
+  const service = await f.connect(attempts());
+  const document = await service.open();
+  assert.equal((await service.upload(document)).outcome, 'verified');
+  const checked = await service.reconcile(document);
+  assert.equal(checked.outcome, 'verified');
+  assert.deepEqual(JSON.parse(checked.document.text), updated);
+  f.detail.definition = original;
+  assert.equal((await service.reconcile(document)).outcome, 'conflict');
+  assert.equal(f.patches.length, 1);
+});
+
+test('a throttled ownership list fails the open instead of presenting an owned flow as local-only', async (t) => {
+  const attempts = await attemptDirectory(t);
+  const f = cloud();
+  const service = await f.connect(attempts());
+  f.failLists(429);
+  await assert.rejects(service.open(), { code: 'MICROSOFT_UNAVAILABLE' });
+  f.failLists(403);
+  assert.equal((await service.open()).capability, 'local');
 });
 
 test('repeated checks report the same read-back conflict and leave upload locked', async (t) => {

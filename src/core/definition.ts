@@ -145,6 +145,21 @@ function hasNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+// Backups are written with their target first, so a listing can skip other flows
+// without parsing whole definitions. Null means the layout needs a full read.
+export function readBackupTarget(head: string): BackupTarget | null {
+  const match =
+    /^\s*\{\s*("provider"\s*:\s*"flowrp"\s*,\s*)?"environment"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"workflowId"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(
+      head,
+    );
+  if (!match) return null;
+  return {
+    provider: match[1] ? 'flowrp' : 'dataverse',
+    environment: JSON.parse(match[2] as string),
+    workflowId: JSON.parse(match[3] as string),
+  };
+}
+
 export function readImportedDefinition(text: string): ImportedDefinitionResult {
   let value: unknown;
   try {
