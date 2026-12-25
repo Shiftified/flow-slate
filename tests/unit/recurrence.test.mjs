@@ -152,6 +152,21 @@ test('wall clocks preserve Gregorian dates and fractions without machine time-zo
   );
   assert.equal(value(apply(zoned, { startTime: '' })).timeZone, 'Tokyo Standard Time');
   assert.equal(Object.hasOwn(value(apply(zoned, { startTime: '' })), 'startTime'), false);
+  // With a time zone present, Z still means UTC to the service.
+  const utc = document({
+    frequency: 'Day',
+    interval: 1,
+    startTime: '2026-12-01T09:00:00Z',
+    timeZone: 'Tokyo Standard Time',
+  });
+  assert.equal(
+    value(apply(utc, { startTime: '2026-12-08T09:00' })).startTime,
+    '2026-12-08T09:00:00Z',
+  );
+  assert.equal(
+    value(apply(utc, { timeZone: 'SE Asia Standard Time' })).startTime,
+    '2026-12-01T09:00:00',
+  );
   for (const invalid of [
     '2026-02-29T09:00',
     '2026-04-31T09:00',
