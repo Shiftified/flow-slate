@@ -53,17 +53,25 @@ export class AmbiguousAnswer extends PatchError {
   }
 }
 
+const MAX_PROSE_BRACKETS = 16;
 function* scanAnswers(text: string) {
   // Only consider whole top-level objects. An example nested inside an array or
   // another response must never become the user's edit.
   let depth = 0;
   let start = 0;
   let quoted = false;
+  let proseBrackets = 0;
   for (let i = 0; i <= text.length; i++) {
     if (i === text.length) {
       // An unclosed bracket in prose must not hide the answer after it. An
       // unclosed JSON value is a cut-off answer, and nothing inside it counts.
-      if (!depth || /^[{[]\s*["{[]/.test(text.slice(start))) return;
+      // Every retry reads to the end again, so a pasted source file gets only a few.
+      if (
+        !depth ||
+        ++proseBrackets > MAX_PROSE_BRACKETS ||
+        /^[{[]\s*(?:["{[/\d-]|true\b|false\b|null\b)/.test(text.slice(start))
+      )
+        return;
       i = start;
       depth = 0;
       quoted = false;
