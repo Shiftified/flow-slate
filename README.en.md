@@ -15,14 +15,14 @@ Instead of clicking through actions one by one in the browser, describe what you
 https://github.com/user-attachments/assets/d2f71952-c2f2-4fe3-84c3-94f50df8a95d
 
 <p align="center">
-  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.1.0/FlowSlate-v1.1.0.zip">
+  <a href="https://github.com/Shiftified/flow-slate/releases/download/v1.2.0/FlowSlate-v1.2.0.zip">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/img/download-en-dark.png">
       <img src="docs/img/download-en.png" alt="Download latest version (Windows)" width="372">
     </picture>
   </a>
   <br>
-  <sub>For Windows (v1.1.0 · Free · No installer) · <a href="https://github.com/Shiftified/flow-slate/releases/latest">View release notes &amp; all files</a></sub>
+  <sub>For Windows (v1.2.0 · Free · No installer) · <a href="https://github.com/Shiftified/flow-slate/releases/latest">View release notes &amp; all files</a></sub>
 </p>
 
 ## Built for everyday work PCs
