@@ -96,6 +96,7 @@ async function fixture(
   const writes: string[] = [];
   const reconciliations: unknown[] = [];
   let flowReads = 0;
+  let backupReads = 0;
   let current = initialText;
   let currentFlows = options.flows ?? [];
   let currentConnectionReferences = options.connectionReferences;
@@ -204,6 +205,7 @@ async function fixture(
         };
         break;
       case '/api/document/backups':
+        backupReads += 1;
         body = {
           backups: (options.backups ?? []).map(({ id: backupId, savedAt, size }) => ({
             id: backupId,
@@ -324,6 +326,7 @@ async function fixture(
     writes,
     reconciliations,
     flowReads: () => flowReads,
+    backupReads: () => backupReads,
     setFlows: (nextFlows: Record<string, unknown>[]) => {
       currentFlows = nextFlows;
     },
@@ -3293,7 +3296,7 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
     ...initial,
     actions: { FromLocalBackup: { type: 'Compose', inputs: 'backup-imported' } },
   };
-  const foreignDataverseWrapper = JSON.stringify({
+  const foreignDataverseWrapper = {
     environment: 'https://other-org.crm.dynamics.com',
     workflowId: '99999999-9999-9999-9999-999999999999',
     etag: 'W/"999"',
@@ -3303,7 +3306,7 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
         connectionReferences: { foreign: { connectionName: 'ignored' } },
       },
     },
-  });
+  };
   const backupText = JSON.stringify(fromLocalBackup, null, 2);
   const f = await fixture(page, 'writable', false, text, {
     backups: [
@@ -3324,7 +3327,27 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
   await importDialog.locator('input[type="file"]').setInputFiles({
     name: 'foreign-backup.json',
     mimeType: 'application/json',
-    buffer: Buffer.from(foreignDataverseWrapper, 'utf8'),
+    buffer: Buffer.from(JSON.stringify(foreignDataverseWrapper)),
+  });
+  await expect(importDialog.getByRole('alert')).toHaveText(
+    'このバックアップは別のフロー用です。現在開いているフローのバックアップを選んでください。',
+  );
+  await expect(importDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(importDialog).toBeHidden();
+  expect(await exported(page)).toBe(text);
+
+  await importTrigger.click();
+  await importDialog.locator('input[type="file"]').setInputFiles({
+    name: 'matching-backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        ...foreignDataverseWrapper,
+        environment: 'https://company.crm.dynamics.com',
+        workflowId: id,
+      }),
+    ),
   });
   await expect(importDialog).toBeHidden();
   expect(page.url()).toContain(`/#/environments/${tenant}/flows/${id}`);
@@ -3338,6 +3361,14 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
     'ライブとの差分を確認してベースを確定するとアップロードできます。',
   );
   const uploadButton = page.getByRole('button', { name: '変更をアップロード', exact: true });
+  await expect(uploadButton).toBeDisabled();
+
+  await page.getByRole('button', { name: '元に戻す', exact: true }).click();
+  expect(await exported(page)).toBe(text);
+  await expect(liveDiffBanner).toHaveCount(0);
+  await page.getByRole('button', { name: 'やり直す', exact: true }).click();
+  expect(JSON.parse(await exported(page))).toEqual(fromSavedWrapper);
+  await expect(liveDiffBanner).toBeVisible();
   await expect(uploadButton).toBeDisabled();
 
   const axeResult = await new AxeBuilder({ page })
@@ -3391,6 +3422,37 @@ test('local JSON and backup loading preserve target flow identity, pause upload 
   expect(f.writes).toHaveLength(1);
   expect(JSON.parse(f.writes[0] as string)).toEqual(fromLocalBackup);
   expect(f.external).toEqual([]);
+});
+
+test('editing the request exits rebase without accepting the live base for a normal patch', async ({
+  page,
+}) => {
+  await fixture(page);
+  const local = { ...initial, extra: { unknown: 'local' } };
+  await page.getByRole('button', { name: 'ローカルから読み込む…' }).click();
+  await page
+    .getByRole('dialog')
+    .locator('input[type="file"]')
+    .setInputFiles({
+      name: 'FlowSlate-Approval.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(local)),
+    });
+  const banner = page.locator('.editor-live-diff');
+  await banner.getByRole('button', { name: 'AIで統合（リベース）' }).click();
+  await page.getByRole('button', { name: '依頼を編集', exact: true }).click();
+  const reply = {
+    ...JSON.parse(answer),
+    baseSha256: createHash('sha256').update(JSON.stringify(local)).digest('hex'),
+  };
+  await page.evaluate((value) => {
+    window.testEditor.prompt = value;
+  }, JSON.stringify(reply));
+  await page.getByRole('button', { name: '回答を貼り付けて確認' }).click();
+  await page.getByRole('button', { name: 'エディターに適用' }).click();
+  expect(JSON.parse(await exported(page)).actions.After.inputs).toBe('changed');
+  await expect(banner).toBeVisible();
+  await expect(page.getByRole('button', { name: '変更をアップロード' })).toBeDisabled();
 });
 
 test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS in Modified, and enables upload after PatchReview merge', async ({
@@ -3447,6 +3509,28 @@ test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS 
   expect(copiedPrompt).toContain('from-local-ours');
   expect(copiedPrompt).toContain(`BASE_SHA256\n${oursHash}`);
 
+  const paste = page.getByRole('button', { name: '回答を貼り付けて確認', exact: true });
+  for (const [baseSha256, button, error] of [
+    [oursHash, '修正用プロンプトをコピー', 'PATCH_PATH_INVALID'],
+    [hash, '最新の内容で依頼をコピー', 'PATCH_BASE_MISMATCH'],
+  ] as const) {
+    const invalid = JSON.stringify({
+      baseSha256,
+      summary: 'Invalid merge',
+      patch: [{ op: 'remove', path: '/actions/Missing' }],
+    });
+    await page.evaluate((value) => {
+      window.testEditor.prompt = value;
+    }, invalid);
+    await paste.click();
+    await page.getByRole('button', { name: button, exact: true }).click();
+    const prompt = await page.evaluate(() => window.testEditor.prompt);
+    expect(prompt).toContain(error);
+    for (const section of ['LATEST_LIVE_DEFINITION_JSON (THEIRS)', 'REBASE / MERGE RULES']) {
+      expect.soft(prompt.includes(section), `${error} should retain ${section}`).toBe(true);
+    }
+  }
+
   const mergedReply = JSON.stringify({
     baseSha256: oursHash,
     summary: 'Integrate RemoteEdit while keeping LocalEdit',
@@ -3459,10 +3543,8 @@ test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS 
       },
     ],
   });
-  await page.evaluate((value) => {
-    window.testEditor.prompt = value;
-  }, mergedReply);
-  await page.getByRole('button', { name: '回答を貼り付けて確認', exact: true }).click();
+  await (await manualAnswer(page)).fill(mergedReply);
+  await page.getByRole('button', { name: '変更を確認', exact: true }).click();
 
   const reviewDialog = page.getByRole('dialog', { name: '変更を確認' });
   await expect(reviewDialog).toBeVisible();
@@ -3472,6 +3554,13 @@ test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS 
   await reviewDialog.getByRole('button', { name: 'エディターに適用', exact: true }).click();
   await expect(reviewDialog).toBeHidden();
 
+  await expect(liveDiffBanner).toHaveCount(0);
+  await expect(uploadButton).toBeEnabled();
+  await page.getByRole('button', { name: '元に戻す', exact: true }).click();
+  expect(JSON.parse(await exported(page))).toEqual(ours);
+  await expect(liveDiffBanner).toBeVisible();
+  await expect(uploadButton).toBeDisabled();
+  await page.getByRole('button', { name: 'やり直す', exact: true }).click();
   await expect(liveDiffBanner).toHaveCount(0);
   await expect(uploadButton).toBeEnabled();
 
@@ -3485,6 +3574,9 @@ test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS 
       RemoteEdit: { type: 'Compose', inputs: 'from-remote-theirs' },
     },
   });
+  await page.getByRole('button', { name: '元に戻す', exact: true }).click();
+  await expect(liveDiffBanner).toBeVisible();
+  await expect(uploadButton).toBeDisabled();
   expect(f.external).toEqual([]);
 });
 
@@ -3995,6 +4087,14 @@ test('donor action picker pre-checks connections, preserves compose draft across
   ];
   const f = await fixture(page, 'writable', false, donorInitialText, {
     flows: initialFlows,
+    backups: [
+      {
+        id: '1732000000000-backup.json',
+        savedAt: '2026-11-19T03:30:00.000Z',
+        size: Buffer.byteLength(donorInitialText),
+        text: donorInitialText,
+      },
+    ],
     donorActionsByFlow: {
       [teamsFlowId]: {
         actions: [
@@ -4047,6 +4147,15 @@ test('donor action picker pre-checks connections, preserves compose draft across
     initialPicker.getByRole('button', { name: 'Teams Notification Template' }),
   ).toBeVisible();
   expect(f.flowReads()).toBe(1);
+  expect(f.backupReads()).toBe(0);
+  const localTab = initialPicker.getByRole('button', { name: 'ローカル JSON', exact: true });
+  await localTab.click();
+  await expect(initialPicker.locator('.editor-import-backup-item')).toBeVisible();
+  expect(f.backupReads()).toBe(1);
+  await initialPicker.getByRole('button', { name: '他のフロー', exact: true }).click();
+  await localTab.click();
+  await expect(initialPicker.locator('.editor-import-backup-item')).toBeVisible();
+  expect(f.backupReads()).toBe(1);
   await initialPicker.getByRole('button', { name: '完了', exact: true }).click();
   await expect(initialPicker).toBeHidden();
 

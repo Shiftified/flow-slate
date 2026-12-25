@@ -14,10 +14,13 @@ import {
 } from '../../contracts/editor.js';
 import { HTTP_LIMITS } from '../../contracts/protocol.js';
 import {
+  type BackupTarget,
   compareReadBackDefinition,
   type FlowDefinition,
   isRecord,
+  matchesBackupTarget,
   readDefinition,
+  readImportedDefinition,
   structurallyEqual,
   validateDefinition,
 } from '../../core/definition.js';
@@ -82,72 +85,6 @@ type Held = {
   pending: { text: string; rejection: UploadRejection | null } | null;
   locked: boolean;
 };
-
-type BackupTarget = {
-  provider: 'dataverse' | 'flowrp';
-  environment: string;
-  workflowId: string;
-};
-
-function inspectBackupWrapper(
-  rawText: string,
-): ({ ok: true; definition: FlowDefinition } & BackupTarget) | { ok: false } {
-  let value: unknown;
-  try {
-    value = JSON.parse(rawText);
-  } catch {
-    return { ok: false };
-  }
-  if (
-    !isRecord(value) ||
-    Object.hasOwn(value, '$schema') ||
-    typeof value.environment !== 'string' ||
-    typeof value.workflowId !== 'string' ||
-    !value.environment.trim() ||
-    !value.workflowId.trim()
-  )
-    return { ok: false };
-  const environment = value.environment;
-  const workflowId = value.workflowId;
-  if (value.provider === 'flowrp') {
-    if (Object.hasOwn(value, 'clientdata')) return { ok: false };
-    const validated = validateDefinition(value.definition);
-    return validated.ok
-      ? {
-          ok: true,
-          provider: 'flowrp',
-          environment,
-          workflowId,
-          definition: validated.definition,
-        }
-      : { ok: false };
-  }
-  if (
-    value.provider === undefined &&
-    isRecord(value.clientdata) &&
-    isRecord(value.clientdata.properties)
-  ) {
-    const validated = validateDefinition(value.clientdata.properties.definition);
-    return validated.ok
-      ? {
-          ok: true,
-          provider: 'dataverse',
-          environment,
-          workflowId,
-          definition: validated.definition,
-        }
-      : { ok: false };
-  }
-  return { ok: false };
-}
-
-function matchesBackupTarget(parsed: BackupTarget, target: BackupTarget): boolean {
-  return (
-    parsed.provider === target.provider &&
-    parsed.environment === target.environment &&
-    parsed.workflowId.toLowerCase() === target.workflowId.toLowerCase()
-  );
-}
 
 export function createDocuments({
   session,
@@ -308,8 +245,13 @@ export function createDocuments({
             continue;
           throw error;
         }
-        const inspected = inspectBackupWrapper(raw);
-        if (inspected.ok && matchesBackupTarget(inspected, target)) backups.push(entry);
+        const parsed = readImportedDefinition(raw);
+        if (
+          parsed.ok &&
+          parsed.format !== 'definition' &&
+          matchesBackupTarget(parsed.target, target)
+        )
+          backups.push(entry);
       }
       return { backups };
     });
@@ -329,10 +271,11 @@ export function createDocuments({
       const target = backupTarget(account, environmentId, flowId, context);
       if (!backupStore) throw new AppError('NOT_FOUND', 404);
       const raw = await backupStore.read(backupId);
-      const inspected = inspectBackupWrapper(raw);
-      if (!inspected.ok) throw new AppError('DOCUMENT_INVALID');
-      if (!matchesBackupTarget(inspected, target)) throw new AppError('BACKUP_FLOW_MISMATCH', 409);
-      return { text: JSON.stringify(inspected.definition, null, 2) };
+      const parsed = readImportedDefinition(raw);
+      if (!parsed.ok || parsed.format === 'definition') throw new AppError('DOCUMENT_INVALID');
+      if (!matchesBackupTarget(parsed.target, target))
+        throw new AppError('BACKUP_FLOW_MISMATCH', 409);
+      return { text: parsed.text };
     });
   }
   function get(id: string, account: string, context: AuthContext): Held {

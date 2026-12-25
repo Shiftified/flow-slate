@@ -50,7 +50,9 @@ export function Editor({ account }: { account: Account }) {
   const [display, setDisplay] = useState(readDisplay);
   const [chat, setChat] = useState(readChat);
   const [wideView, setWideView] = useState(() => window.matchMedia('(min-width: 900px)').matches);
-  const [environment, setEnvironment] = useState<{ name: string; type: string } | undefined>();
+  const [environment, setEnvironment] = useState<
+    { name: string; type: string; url: string } | undefined
+  >();
   const findRequest = useRef(0);
   const reloadDraft = useRef<{
     key: string;
@@ -501,6 +503,7 @@ export function Editor({ account }: { account: Account }) {
           controller={controller}
           owner={owner}
           environmentId={environmentId}
+          environmentUrl={environment?.url}
           flowId={flowId}
           connected={connected}
         />

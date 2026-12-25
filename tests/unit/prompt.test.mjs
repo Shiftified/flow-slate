@@ -325,6 +325,45 @@ test('rebase prompt anchors BASE_SHA256 to OURS and supplies both THEIRS and OUR
   assert.ok(withRequest.text.includes(`BASE_SHA256\n${oursHash}`));
 });
 
+test('rebase repair retains both definitions, merge rules and the failed response', () => {
+  const liveDefinition = { triggers: {}, actions: { Live: { type: 'Compose', inputs: 'remote' } } };
+  const followUp = { kind: 'rebase', provider: 'dataverse', liveDefinition };
+  for (const delivery of ['inline', 'attachment']) {
+    const plain = buildPrompt({ ...input, delivery, followUp });
+    assert.ok(!plain.text.includes('REPAIR RULES'));
+    assert.ok(!plain.text.includes('PREVIOUS_RESPONSE'));
+    for (const error of ['PATCH_PATH_INVALID', 'PATCH_BASE_MISMATCH']) {
+      const repair = { error, previousResponse: 'Rejected merge patch' };
+      const { text, attachment } = buildPrompt({
+        ...input,
+        delivery,
+        followUp: { ...followUp, repair },
+      });
+      assert.ok(text.includes('REBASE / MERGE RULES'));
+      assert.ok(text.includes('REPAIR RULES'));
+      assert.ok(text.includes('LATEST_LIVE_DEFINITION_JSON (THEIRS)'));
+      assert.ok(text.includes('PREVIOUS ANSWER / LOCAL ERROR\nLOCAL APP ERROR'));
+      assert.ok(text.includes(error));
+      assert.ok(text.includes('ORIGINAL USER REQUEST'));
+      assert.ok(text.includes(input.request));
+      assert.ok(text.includes(`BASE_SHA256\n${input.hash}`));
+      assert.ok(
+        text.endsWith(`PREVIOUS_RESPONSE\n\`\`\`\`text\n${repair.previousResponse}\n\`\`\`\``),
+      );
+      assert.deepEqual(attachment, plain.attachment);
+      if (delivery === 'inline') {
+        assert.ok(text.includes(JSON.stringify(liveDefinition)));
+        assert.ok(text.includes(compact));
+      } else {
+        assert.deepEqual(JSON.parse(attachment.text), {
+          latestLiveDefinitionTheirs: liveDefinition,
+          currentEditedDefinitionOurs: definition,
+        });
+      }
+    }
+  }
+});
+
 test('scopeLock keeps full JSON inline and in attachment, enforces suffixed local numbering, lists contracts, and leaves unlocked/designer/rebase prompts byte-identical', () => {
   const sampleLock = {
     targets: [
