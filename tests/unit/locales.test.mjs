@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { TRANSPORT_ERRORS } from '../../.cache/node/contracts/protocol.js';
 import { DEFINITION_ISSUES } from '../../.cache/node/core/definition.js';
@@ -181,19 +184,55 @@ test('single Start FlowSlate.cmd uses ASCII English for all language settings', 
   }
 });
 
-test('first-run CLI validation never forwards native stderr', {
+test('first-run CLI install survives a bracketed folder, names a cut-off download and hides native stderr', {
   skip: process.platform !== 'win32',
 }, async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'FlowSlate mock tools '));
+  const directory = await mkdtemp(path.join(tmpdir(), 'FlowSlate [1] mock tools '));
+  let archive;
+  let cutOff = false;
+  const server = createServer((_, response) => {
+    response.writeHead(200, { 'Content-Length': archive.length });
+    if (!cutOff) return response.end(archive);
+    response.write(archive.subarray(0, archive.length >> 1), () => response.destroy());
+  });
   try {
+    const pins = JSON.parse(await readFile('runtime.json', 'utf8'));
+    const cli = path.join(directory, 'cli');
+    await mkdir(path.join(cli, 'bin'), { recursive: true });
+    await writeFile(path.join(cli, 'python.exe'), 'synthetic');
+    await writeFile(
+      path.join(cli, 'bin/az.cmd'),
+      [
+        '@echo off',
+        'echo synthetic-secret 1>&2',
+        'if "%FLOWSLATE_TEST_FAIL%"=="1" exit /b 1',
+        `echo {"azure-cli":"${pins.azureCli}"}`,
+        '',
+      ].join('\r\n'),
+    );
+    const zipped = spawnSync(
+      path.join(process.env.SystemRoot, 'System32/tar.exe'),
+      ['-a', '-c', '-f', 'cli.zip', '-C', 'cli', 'bin', 'python.exe'],
+      { cwd: directory, encoding: 'utf8' },
+    );
+    assert.equal(zipped.status, 0, zipped.stderr);
+    archive = await readFile(path.join(directory, 'cli.zip'));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+
     await mkdir(path.join(directory, 'scripts'));
-    await cp('scripts/ensure-tools.ps1', path.join(directory, 'scripts/ensure-tools.ps1'));
+    const source = await readFile('scripts/ensure-tools.ps1', 'utf8');
+    const host = 'https://azcliprod.blob.core.windows.net';
+    assert.ok(source.includes(host));
+    await writeFile(
+      path.join(directory, 'scripts/ensure-tools.ps1'),
+      source.replace(host, `http://127.0.0.1:${server.address().port}`),
+    );
     await cp(
       'scripts/launcher-messages.json',
       path.join(directory, 'scripts/launcher-messages.json'),
     );
     await cp('runtime.json', path.join(directory, 'runtime.json'));
-    const pins = JSON.parse(await readFile('runtime.json', 'utf8'));
     const nodeDir = path.join(directory, '.runtime', `node-v${pins.node}-win-x64`);
     await mkdir(nodeDir, { recursive: true });
     await writeFile(path.join(nodeDir, 'node.exe'), 'synthetic');
@@ -202,28 +241,21 @@ test('first-run CLI validation never forwards native stderr', {
 $ErrorActionPreference = 'Stop'
 $env:PROCESSOR_ARCHITECTURE = 'AMD64'
 $env:PROCESSOR_ARCHITEW6432 = ''
-function Invoke-WebRequest { param([switch]$UseBasicParsing, $Uri, $OutFile, $TimeoutSec) [IO.File]::WriteAllText($OutFile, 'synthetic') }
-function Expand-Archive {
-    param($LiteralPath, $DestinationPath)
-    New-Item -ItemType Directory -Path (Join-Path $DestinationPath 'bin') -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $DestinationPath 'python.exe'), 'synthetic')
-    $nl = [Environment]::NewLine
-    $cmd = '@echo off' + $nl + 'echo synthetic-secret 1>&2' + $nl + 'if "%FLOWSLATE_TEST_FAIL%"=="1" exit /b 1' + $nl + 'echo {"azure-cli":"${pins.azureCli}"}' + $nl + 'exit /b 0' + $nl
-    [IO.File]::WriteAllText((Join-Path $DestinationPath 'bin/az.cmd'), $cmd)
-}
 function Get-AuthenticodeSignature { param($LiteralPath) [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'Microsoft'; Issuer = 'Microsoft' } } }
-function Get-FileHash { param($LiteralPath, $Algorithm) [pscustomobject]@{ Hash = 'synthetic' } }
 try { $result = & (Join-Path $env:FLOWSLATE_TEST_ROOT 'scripts/ensure-tools.ps1') -Language en }
-catch { if ($env:FLOWSLATE_TEST_FAIL -eq '1' -and $_.Exception.Message -ceq $env:FLOWSLATE_EXPECTED) { Write-Output 'MOCK_EXPECTED_FAIL'; exit 0 }; throw }
-if (-not $result.az) { exit 2 }
-Write-Output 'MOCK_OK'
+catch { Write-Output ('RESULT=' + $_.Exception.Message); exit 0 }
+Write-Output ('RESULT=' + (Test-Path -LiteralPath $result.az))
 `;
     const harness = path.join(directory, 'test.ps1');
     await writeFile(harness, `\ufeff${script.replace(/\r?\n/g, '\r\n')}`);
-    const expected = JSON.parse(await readFile('scripts/launcher-messages.json', 'utf8')).en
-      .cliIntegrity;
-    for (const failure of [true, false]) {
-      const result = spawnSync(
+    const messages = JSON.parse(await readFile('scripts/launcher-messages.json', 'utf8')).en;
+    for (const [mode, expected] of [
+      ['cutOff', messages.downloadFailed],
+      ['failure', messages.cliIntegrity],
+      ['success', 'True'],
+    ]) {
+      cutOff = mode === 'cutOff';
+      const child = spawn(
         'powershell.exe',
         [
           '-NoLogo',
@@ -238,19 +270,19 @@ Write-Output 'MOCK_OK'
           env: {
             ...process.env,
             FLOWSLATE_TEST_ROOT: directory,
-            FLOWSLATE_OPEN_BROWSER: '0',
-            FLOWSLATE_TEST_FAIL: failure ? '1' : '',
-            FLOWSLATE_EXPECTED: expected,
+            FLOWSLATE_TEST_FAIL: mode === 'failure' ? '1' : '',
           },
-          encoding: 'utf8',
-          timeout: 15_000,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 30_000,
         },
       );
-      assert.equal(result.status, 0, result.stderr + result.stdout);
-      assert.match(result.stdout, failure ? /MOCK_EXPECTED_FAIL/ : /MOCK_OK/);
-      assert.doesNotMatch(result.stdout + result.stderr, /synthetic-secret/);
+      const [output, errors] = await Promise.all([text(child.stdout), text(child.stderr)]);
+      assert.ok(output.includes(`RESULT=${expected}\r\n`), `${mode}: ${output}${errors}`);
+      assert.doesNotMatch(output + errors, /synthetic-secret/);
     }
   } finally {
+    server.closeAllConnections();
+    server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
