@@ -440,6 +440,28 @@ test('equal settings do not pair across stems while a step with the same stem re
   ]);
 });
 
+test('steps with equal settings keep their identity through renumbering by their stems', () => {
+  const stop = { type: 'Terminate', inputs: { runStatus: 'Failed' } };
+  const flowOf = (first, second) => ({
+    [`${first}_Catch_Load`]: { type: 'Scope', actions: { [`${first}1_Stop_Load`]: stop } },
+    [`${second}_Catch_Save`]: { type: 'Scope', actions: { [`${second}1_Stop_Save`]: stop } },
+  });
+  assert.deepEqual(pairing(flowOf('01', '02'), flowOf('02', '03')), [
+    { from: '01_Catch_Load', to: '02_Catch_Load', pureRename: true },
+    {
+      from: '01_Catch_Load/actions/011_Stop_Load',
+      to: '02_Catch_Load/actions/021_Stop_Load',
+      pureRename: true,
+    },
+    { from: '02_Catch_Save', to: '03_Catch_Save', pureRename: true },
+    {
+      from: '02_Catch_Save/actions/021_Stop_Save',
+      to: '03_Catch_Save/actions/031_Stop_Save',
+      pureRename: true,
+    },
+  ]);
+});
+
 test('a surviving mention of the old name is not a pure rename', () => {
   const renamed = { New: compose('a') };
   const mentions = [
@@ -574,7 +596,14 @@ test('scanExpressionString extracts variable, result, and trigger references alo
   assert.equal(staticScan.uncertainActionReferences, false);
   assert.equal(staticScan.uncertainVariableReferences, false);
 
-  for (const triggerExpr of ['@trigger()', '@triggerOutputs()', "@{triggerBody()?['x']}"]) {
+  for (const triggerExpr of [
+    '@trigger()',
+    '@triggerOutputs()',
+    "@{triggerBody()?['x']}",
+    "@triggerFormDataValue('id')",
+    "@triggerFormDataMultiValues('id')",
+    '@triggerMultipartBody(0)',
+  ]) {
     assert.equal(scanExpressionString(triggerExpr).hasTriggerReference, true, triggerExpr);
   }
   assert.equal(scanExpressionString('@obj.trigger()').hasTriggerReference, false);

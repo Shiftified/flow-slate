@@ -729,19 +729,24 @@ function pairUnambiguousActions(before: ActionIndex, after: ActionIndex) {
     else waitingOn.set(left.pointer, blocker);
   }
 
-  function matchSignatures(withinContainer: boolean) {
+  function matchSignatures(within: 'container' | 'anywhere' | 'sameStem') {
     const lefts = unpairedBefore();
     const rights = unpairedAfter();
-    const keyOf = (scope: string | null, signature: string | null | undefined) => {
+    const keyOf = (
+      action: ActionRecord,
+      scope: string | null,
+      signature: string | null | undefined,
+    ) => {
       if (!signature) return null;
-      return withinContainer ? scope && `${scope} ${signature}` : signature;
+      if (within === 'container') return scope && `${scope} ${signature}`;
+      return within === 'sameStem' ? `${nameStem(action)} ${signature}` : signature;
     };
     lefts.forEach(signBefore);
     const candidates = uniqueBy(rights, (action) =>
-      keyOf(scopePointer(action), afterSignatures.get(action.pointer)),
+      keyOf(action, scopePointer(action), afterSignatures.get(action.pointer)),
     );
     const matches = uniqueBy(lefts, (action) =>
-      keyOf(scopeAfterPairing(action, byBefore), beforeSignatures.get(action.pointer)),
+      keyOf(action, scopeAfterPairing(action, byBefore), beforeSignatures.get(action.pointer)),
     );
     const beforeStems = new Set(lefts.map(nameStem));
     const afterStems = new Set(rights.map(nameStem));
@@ -788,8 +793,9 @@ function pairUnambiguousActions(before: ActionIndex, after: ActionIndex) {
   let previousSize: number;
   do {
     previousSize = byBefore.size;
-    matchSignatures(true);
-    matchSignatures(false);
+    matchSignatures('container');
+    matchSignatures('anywhere');
+    matchSignatures('sameStem');
     matchBareScopesByChildren();
     matchEmptyBareScopes();
   } while (byBefore.size !== previousSize);

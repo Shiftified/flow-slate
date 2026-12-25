@@ -59,7 +59,16 @@ function* scanAnswers(text: string) {
   let depth = 0;
   let start = 0;
   let quoted = false;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length) {
+      // An unclosed bracket in prose must not hide the answer after it. An
+      // unclosed JSON value is a cut-off answer, and nothing inside it counts.
+      if (!depth || /^[{[]\s*["{[]/.test(text.slice(start))) return;
+      i = start;
+      depth = 0;
+      quoted = false;
+      continue;
+    }
     const ch = text[i];
     if (quoted) {
       if (ch === '\\') i++;

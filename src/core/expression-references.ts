@@ -94,6 +94,14 @@ const ACTION_REFERENCE_FUNCTIONS = new Set([
   'iterationindexes',
 ]);
 const TWO_ARG_ACTION_FUNCTIONS = new Set(['formdatavalue', 'formdatamultivalues', 'multipartbody']);
+const TRIGGER_FUNCTIONS = new Set([
+  'trigger',
+  'triggeroutputs',
+  'triggerbody',
+  'triggerformdatavalue',
+  'triggerformdatamultivalues',
+  'triggermultipartbody',
+]);
 const COMPARISON_FUNCTIONS = new Set([
   'equals',
   'less',
@@ -163,8 +171,7 @@ export function scanExpressionString(value: string) {
       enclosing.push(isComparison ? 'comparison' : 'other');
       if (!standalone) continue;
       if (functionName === 'item') hasItemCall ||= value[index] === ')';
-      if (['trigger', 'triggeroutputs', 'triggerbody'].includes(functionName))
-        hasTriggerReference = true;
+      if (TRIGGER_FUNCTIONS.has(functionName)) hasTriggerReference = true;
       const takesSecondArgument = TWO_ARG_ACTION_FUNCTIONS.has(functionName);
       const isActionReference = takesSecondArgument || ACTION_REFERENCE_FUNCTIONS.has(functionName);
       if (!isActionReference && functionName !== 'variables' && functionName !== 'parameters')
