@@ -505,8 +505,14 @@ export class EditorController {
   }
   private checkPending(fresh: FlowDocument) {
     if (fresh.pendingText === null) return;
+    const clean = !this.hasTextChanges;
     this.document = fresh;
     this.replaceOriginal(fresh.text);
+    if (clean && this.modified.getValue() !== fresh.text) {
+      this.modified.setValue(fresh.text);
+      this.lastAltVersion = this.modified.getAlternativeVersionId();
+      this.versionAnchored.set(this.lastAltVersion, true);
+    }
     this.uploadState = 'unknown';
     this.submitted = {
       version: this.modified.getValue() === fresh.pendingText ? this.modified.getVersionId() : null,

@@ -68,4 +68,40 @@ export function pendingEditorTests(provider, next, setup) {
       }
     }
   }
+  for (const outcome of ['landed', 'unchanged']) {
+    test(`${provider} keeps a clean editor clean when the live base moved before another tab's ${outcome} pending save`, async (t) => {
+      const { document, reloadLive, reconcile, recover } = await setup(t, outcome);
+      const stale = JSON.stringify({ ...JSON.parse(document.text), contentVersion: '0' }, null, 2);
+      const original = model(stale);
+      const modified = model(stale);
+      let checked;
+      const editor = new EditorController(
+        { ...document, text: stale },
+        original,
+        modified,
+        {
+          reloadLive,
+          reconcile(session, text, acknowledge) {
+            checked = text;
+            return reconcile(session, text, acknowledge);
+          },
+        },
+        () => {},
+      );
+      await editor.importDefinition(next, () => false);
+      assert.equal(editor.error, 'UPLOAD_PENDING');
+      assert.equal(editor.hasTextChanges, false);
+      const pending = editor.document.pendingText;
+      recover();
+      await editor.reconcile(outcome === 'unchanged' ? true : undefined);
+      assert.equal(checked, pending);
+      assert.equal(editor.uploadState, outcome === 'landed' ? 'idle' : 'unchanged');
+      assert.equal(editor.hasTextChanges, false);
+      assert.equal(modified.getValue(), original.getValue());
+      assert.deepEqual(
+        JSON.parse(original.getValue()),
+        JSON.parse(outcome === 'landed' ? next : document.text),
+      );
+    });
+  }
 }
