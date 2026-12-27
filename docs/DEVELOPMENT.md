@@ -12,6 +12,8 @@ Use Node.js 22.12 or newer. Install the exact lock with `npm ci`, then install C
 
 `npm run dev` serves Vite and the API on one loopback origin under `/_dev/`. Restart for server edits. `npm start` runs the built production server. `npm run package` builds the Windows ZIP without requiring end-user npm; `npm run package:check` extracts and starts it outside the checkout.
 
+`npm run build:site` runs `scripts/build-site.mjs` to generate the static three-language GitHub Pages site from `site/` and `distribution/release.json` into `.cache/site`, separate from the Windows runtime ZIP.
+
 `npm run compile:node` emits the shared Node modules for unit tests and the development server into `.cache/node`. `npm run verify` compiles them once. Standalone `npm test`, `npm run test:browser` and `npm run dev` compile before use. `npm run test:browser:run` requires an existing build and Node compilation.
 
 ## Documentation checks
