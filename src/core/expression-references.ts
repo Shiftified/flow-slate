@@ -61,9 +61,14 @@ export function expressionReferences(text: string, span: SourceSpan) {
         index++;
         continue;
       }
-      const match = /^(body|outputs|actions|variables)\s*\(\s*'([^'\\]+)'\s*\)/i.exec(
-        value.slice(index, end),
-      );
+      if (/[.a-z0-9_]/i.test(value[index - 1] ?? '')) {
+        index += identifier[0].length;
+        continue;
+      }
+      const match =
+        /^(body|outputs|actions|items|result|iterationindexes|variables)\s*\(\s*'([^'\\]+)'\s*\)/i.exec(
+          value.slice(index, end),
+        );
       if (match) {
         references.push({
           functionName: (match[1] as string).toLowerCase(),

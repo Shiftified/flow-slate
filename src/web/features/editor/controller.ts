@@ -203,7 +203,7 @@ export class EditorController {
         this.versionAnchored.set(alt, inherited || matchesLive);
       }
       this.lastAltVersion = alt;
-      if (!this.dirty) this.activeRebase = false;
+      this.activeRebase = false;
       const hadReview = this.handoff.kind === 'review';
       this.clearHandoff('edited');
       if (hadReview) this.error = 'STALE_OPERATION';
@@ -233,22 +233,22 @@ export class EditorController {
   }
   toggleScopeLock(pointer: string) {
     if (this.busy || this.document.capability === 'draft' || !this.analysis.ok) return;
-    this.lockedScope = toggleScopeLockPointers(this.analysis, this.lockedScope, pointer);
-    this.sentPrompt = null;
-    this.lastAttachment = null;
-    if (this.error === 'PATCH_OUTSIDE_SCOPE') {
-      this.pendingChoice = undefined;
-      this.clearHandoff();
-    }
-    this.changed();
+    this.setScopeLock(toggleScopeLockPointers(this.analysis, this.lockedScope, pointer));
   }
   clearScopeLock() {
     if (this.busy || !this.lockedScope.size) return;
-    this.lockedScope = new Set();
+    this.setScopeLock(new Set());
+  }
+  private setScopeLock(locked: ReadonlySet<string>) {
+    this.lockedScope = locked;
     this.sentPrompt = null;
     this.lastAttachment = null;
-    if (this.error === 'PATCH_OUTSIDE_SCOPE') {
-      this.pendingChoice = undefined;
+    if (
+      this.activeRebase ||
+      this.handoff.kind === 'review' ||
+      this.error === 'PATCH_OUTSIDE_SCOPE'
+    ) {
+      this.activeRebase = false;
       this.clearHandoff();
     }
     this.changed();

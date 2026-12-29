@@ -63,7 +63,7 @@ export function evaluateEnvironments(
     const { type, region } = display;
     const matchesType = !selectedType || selectedType.value === type.value;
     const matchesRegion = !selectedRegion || selectedRegion.value === region.value;
-    const matchesSearch = searchable(display.searchText, locale).includes(search);
+    const matchesSearch = !search || searchable(display.searchText, locale).includes(search);
     const included = matchesSearch && (!query.favoritesOnly || favorites.has(item.id));
     countOption(types, type, Number(included && matchesRegion));
     countOption(regions, region, Number(included && matchesType));
@@ -166,65 +166,99 @@ export function evaluateFlows(
   const search = searchable(query.search, locale).trim();
   const selectedSolution = identity(query.solution);
   const solutionApplied = selectedSolution !== 'all' && metadata?.solutionsAvailable === true;
-  const rows = flows.map((flow, index) => {
-    const ownerId = identity(flow.ownerId);
-    const memberOf = memberships.get(identity(flow.workflowId ?? '')) ?? new Set<string>();
+  function matchesSearch(flow: Flow, memberOf: ReadonlySet<string>) {
+    if (!search) return true;
     const solutionText = [...memberOf].flatMap((value) => {
       const solution = solutions.get(value);
       return solution ? [solution.name, solution.uniqueName, solution.version] : [];
     });
     const state = flowStatePresentation(flow, locale);
-    return {
+    return searchable(
+      [
+        flow.name,
+        flow.description,
+        flow.uniqueName,
+        flow.owner,
+        flow.createdBy,
+        flow.modifiedBy,
+        flow.state,
+        flow.stateLabel,
+        flow.statusLabel,
+        flow.componentStateLabel,
+        state.label,
+        state.english,
+        flow.state === 'active' && flow.provider === 'dataverse' ? 'Activated' : '',
+        ...solutionText,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      locale,
+    ).includes(search);
+  }
+  // Each option can change which owners are present, including when a filter is cleared.
+  const tally = () => ({ total: 0, owned: 0, unknown: false });
+  type Tally = ReturnType<typeof tally>;
+  function add(counts: Tally, owned: boolean | null) {
+    counts.total++;
+    if (owned === true) counts.owned++;
+    if (owned === null) counts.unknown = true;
+  }
+  function resolveOwnership(counts: Tally) {
+    if (query.ownership !== 'automatic') return query.ownership;
+    return !counts.unknown && counts.owned > 0 ? 'owned' : 'all';
+  }
+  function projectedCount(counts: Tally) {
+    return resolveOwnership(counts) === 'owned' ? counts.owned : counts.total;
+  }
+
+  const current = tally();
+  const states = {
+    all: tally(),
+    draft: tally(),
+    active: tally(),
+    inactive: tally(),
+    unknown: tally(),
+  };
+  const allSolutions = tally();
+  const solutionCounts = new Map<string, Tally>();
+  const favorites = tally();
+  const candidates: { flow: Flow; index: number; owned: boolean | null; date: number }[] = [];
+  for (const [index, flow] of flows.entries()) {
+    const memberOf = memberships.get(identity(flow.workflowId ?? '')) ?? new Set<string>();
+    if (!matchesSearch(flow, memberOf)) continue;
+    const ownerId = identity(flow.ownerId);
+    const owned = flow.owned ?? (userId && ownerId ? ownerId === userId : null);
+    const favorite = isFavorite(flow);
+    const matchesFavorites = !query.favoritesOnly || favorite;
+    const matchesState = query.state === 'all' || flow.state === query.state;
+    const matchesSolution = !solutionApplied || memberOf.has(selectedSolution);
+
+    if (matchesSolution && matchesFavorites) {
+      add(states.all, owned);
+      add(states[flow.state], owned);
+    }
+    if (matchesState && matchesFavorites) {
+      add(allSolutions, owned);
+      for (const value of memberOf) {
+        const counts = solutionCounts.get(value) ?? tally();
+        add(counts, owned);
+        solutionCounts.set(value, counts);
+      }
+    }
+    if (!matchesState || !matchesSolution) continue;
+    if (favorite) add(favorites, owned);
+    if (!matchesFavorites) continue;
+    add(current, owned);
+    candidates.push({
       flow,
       index,
+      owned,
       date: Date.parse((query.sort === 'created-desc' ? flow.createdOn : flow.modifiedOn) ?? ''),
-      memberOf,
-      owned: flow.owned ?? (userId && ownerId ? ownerId === userId : null),
-      favorite: isFavorite(flow),
-      searched: searchable(
-        [
-          flow.name,
-          flow.description,
-          flow.uniqueName,
-          flow.owner,
-          flow.createdBy,
-          flow.modifiedBy,
-          flow.state,
-          flow.stateLabel,
-          flow.statusLabel,
-          flow.componentStateLabel,
-          state.label,
-          state.english,
-          flow.state === 'active' && flow.provider === 'dataverse' ? 'Activated' : '',
-          ...solutionText,
-        ]
-          .filter(Boolean)
-          .join(' '),
-        locale,
-      ).includes(search),
-    };
-  });
-  type Dimension = 'ownership' | 'state' | 'solution' | 'favorites';
-  let ownership: 'owned' | 'all' = query.ownership === 'owned' ? 'owned' : 'all';
-  function matches(row: (typeof rows)[number], omit?: Dimension) {
-    return (
-      row.searched &&
-      (omit === 'ownership' || ownership === 'all' || row.owned === true) &&
-      (omit === 'state' || query.state === 'all' || row.flow.state === query.state) &&
-      (omit === 'solution' || !solutionApplied || row.memberOf.has(selectedSolution)) &&
-      (omit === 'favorites' || !query.favoritesOnly || row.favorite)
-    );
+    });
   }
-  const ownershipCandidates = rows.filter((row) => matches(row, 'ownership'));
-  const ownershipKnown = ownershipCandidates.every((row) => row.owned !== null);
-  const ownedCount = ownershipCandidates.filter((row) => row.owned === true).length;
-  // Automatic is a projection, never a rewrite of the user's stored query.
-  // A pending identity is not a known zero and must not hide accessible rows.
-  if (query.ownership === 'automatic')
-    ownership = ownershipKnown && ownedCount > 0 ? 'owned' : 'all';
-
-  const visible = rows
-    .filter((row) => matches(row))
+  const ownership = resolveOwnership(current);
+  const visible = candidates
+    .filter((row) => ownership === 'all' || row.owned === true)
     .sort((left, right) => {
       const a = left.flow;
       const b = right.flow;
@@ -247,27 +281,15 @@ export function evaluateFlows(
       return comparison || left.index - right.index;
     })
     .map((row) => row.flow);
-  const state: FlowQueryResult['facets']['state'] = {
-    all: 0,
-    draft: 0,
-    active: 0,
-    inactive: 0,
-    unknown: 0,
-  };
-  for (const row of rows) {
-    if (!matches(row, 'state')) continue;
-    state.all += 1;
-    state[row.flow.state] += 1;
-  }
-  const solutionCandidates = rows.filter((row) => matches(row, 'solution'));
-  const solutionCounts = new Map<string, number>();
-  for (const row of solutionCandidates)
-    for (const value of row.memberOf)
-      solutionCounts.set(value, (solutionCounts.get(value) ?? 0) + 1);
   const solutionFacets = [...solutions.values()]
     .map(({ solutionId, name, uniqueName }) => {
       const value = identity(solutionId);
-      return { value, name, uniqueName, count: solutionCounts.get(value) ?? 0 };
+      return {
+        value,
+        name,
+        uniqueName,
+        count: projectedCount(solutionCounts.get(value) ?? tally()),
+      };
     })
     .sort(
       (a, b) =>
@@ -278,16 +300,22 @@ export function evaluateFlows(
   return {
     visible,
     ownership,
-    ownershipKnown,
+    ownershipKnown: !current.unknown,
     solutionApplied,
     facets: {
-      ownership: { owned: ownershipKnown ? ownedCount : null, all: ownershipCandidates.length },
-      state,
+      ownership: { owned: current.unknown ? null : current.owned, all: current.total },
+      state: {
+        all: projectedCount(states.all),
+        draft: projectedCount(states.draft),
+        active: projectedCount(states.active),
+        inactive: projectedCount(states.inactive),
+        unknown: projectedCount(states.unknown),
+      },
       solutions: [
-        { value: 'all', name: '', uniqueName: '', count: solutionCandidates.length },
+        { value: 'all', name: '', uniqueName: '', count: projectedCount(allSolutions) },
         ...solutionFacets,
       ],
-      favorites: rows.filter((row) => matches(row, 'favorites') && row.favorite).length,
+      favorites: projectedCount(favorites),
     },
   };
 }

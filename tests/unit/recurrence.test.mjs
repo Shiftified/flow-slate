@@ -159,6 +159,12 @@ test('wall clocks preserve Gregorian dates and fractions without machine time-zo
     startTime: '2026-12-01T09:00:00Z',
     timeZone: 'Tokyo Standard Time',
   });
+  assert.equal(apply(utc, { timeZone: 'Tokyo Standard Time ' }), utc);
+  const padded = utc.replace('Tokyo Standard Time', ' Tokyo Standard Time ');
+  assert.equal(
+    apply(padded, { timeZone: 'Tokyo Standard Time', interval: '2' }),
+    padded.replace('"interval": 1', '"interval": 2'),
+  );
   assert.equal(
     value(apply(utc, { startTime: '2026-12-08T09:00' })).startTime,
     '2026-12-08T09:00:00Z',

@@ -91,6 +91,36 @@ test('cycles are reported independently of insertion order and acyclic diamonds 
     0,
   );
 });
+test('a long runAfter chain resolves even when every prerequisite comes later', () => {
+  const actions = {};
+  for (let i = 5000; i > 0; i--) actions[`A${i}`] = { ...leaf, ...after(`A${i - 1}`) };
+  actions.A0 = leaf;
+  const result = analyzeDefinition(text(actions));
+  assert.equal(result.actions.length, 5001);
+  assert.deepEqual(result.issues, []);
+});
+test('overlapping runAfter cycles identify each repeated action in dependency order', () => {
+  const source = text({
+    Root: { ...leaf, ...after('A') },
+    A: { ...leaf, ...after('B') },
+    B: { ...leaf, ...after('C') },
+    C: { ...leaf, ...after('B', 'A') },
+  });
+  const result = analyzeDefinition(source);
+  assert.deepEqual(
+    result.issues.map(({ code, subject, action, span }) => [
+      code,
+      subject,
+      action.name,
+      span.start,
+      source.slice(span.start, span.end),
+    ]),
+    [
+      ['RUN_AFTER_CYCLE', 'B → C', 'B', source.indexOf('"B": {'), '"B"'],
+      ['RUN_AFTER_CYCLE', 'A → B → C', 'A', source.indexOf('"A": {'), '"A"'],
+    ],
+  );
+});
 test('invalid JSON and non-definitions suspend analysis without fabricating an empty valid result', () => {
   for (const source of ['{', '{}', '[1,2]', text({}).replace('"actions": {}', '"actions": []')]) {
     assert.equal(analyzeDefinition(source).ok, false);
@@ -139,6 +169,41 @@ test('static references report missing actions but ignore literal text, quoting 
   );
   for (const issue of result.issues)
     assert.match(source.slice(issue.span.start, issue.span.end), /^(outputs|body)\('/);
+});
+test('static references locate missing loop and scope calls in values and keys', () => {
+  const source = text({
+    Existing: leaf,
+    Use: {
+      type: 'Compose',
+      inputs: [
+        "@ItEmS('Loop')?['id']",
+        "Text @{RESULT( 'Scope' )}",
+        { "@{iterationIndexes('Until')}": "@items('EXISTING')" },
+        "@result('existing')",
+        "@iterationIndexes('Existing')",
+        "@items(parameters('dynamic'))",
+        "@result('Extra', 1)",
+        "@iterationIndexes('uncertain''quote')",
+        "@concat('items(''Quoted'')', 'result(''Quoted'')')",
+        "@@{iterationIndexes('Escaped')}",
+        "@item().items('Member')",
+        "@item()?.result('Member')",
+        "@myIterationIndexes('Prefix')",
+      ],
+    },
+  });
+  assert.deepEqual(
+    analyzeDefinition(source).issues.map(({ code, subject, span }) => [
+      code,
+      subject,
+      source.slice(span.start, span.end),
+    ]),
+    [
+      ['ACTION_REFERENCE_MISSING', 'Loop', "ItEmS('Loop')"],
+      ['ACTION_REFERENCE_MISSING', 'Scope', "RESULT( 'Scope' )"],
+      ['ACTION_REFERENCE_MISSING', 'Until', "iterationIndexes('Until')"],
+    ],
+  );
 });
 test('trigger expressions are checked and nested owners do not duplicate references', () => {
   const definition = JSON.parse(
@@ -203,6 +268,41 @@ test('reference spans remain exact across JSON Unicode escapes and surrogate pai
   assert.equal(source.slice(span.start, span.end), "outputs('Missing')");
 });
 
+test('Select keys count variable uses and locate missing references in the key', () => {
+  const source = text({
+    Initial: {
+      type: 'InitializeVariable',
+      inputs: { variables: [{ name: 'Header' }, { name: 'Unused' }] },
+    },
+    "@{variables('Unused')}": leaf,
+    Map: {
+      type: 'Select',
+      runAfter: { "@{variables('Unused')}": ['Succeeded'] },
+      inputs: {
+        select: {
+          "@{variables('Header')}": '@item()',
+          "😀/~ @{outputs('Absent')}": null,
+          "@variables('Unknown')": 1,
+          "@@variables('Unused')": 2,
+        },
+      },
+    },
+  }).replace('@{outputs', '\\u0040{outputs');
+  assert.deepEqual(
+    analyzeDefinition(source).issues.map(({ code, subject, action, span }) => [
+      code,
+      subject,
+      action.name,
+      source.slice(span.start, span.end),
+    ]),
+    [
+      ['ACTION_REFERENCE_MISSING', 'Absent', 'Map', "outputs('Absent')"],
+      ['VARIABLE_NOT_INITIALIZED', 'Unknown', 'Map', "variables('Unknown')"],
+      ['VARIABLE_UNUSED', 'Unused', 'Initial', '"Unused"'],
+    ],
+  );
+});
+
 test('unused-variable advice requires a provably static document and points to its declaration', () => {
   const initial = {
     type: 'InitializeVariable',
@@ -231,6 +331,8 @@ test('unused-variable advice requires a provably static document and points to i
     { type: 'Compose', inputs: "@variables('kept/~')" },
     { type: 'SetVariable', inputs: { name: 'KEPT/~', value: 'used' } },
     { type: 'Compose', inputs: "@variables(parameters('name'))" },
+    { type: 'Select', inputs: { select: { "@variables(parameters('name'))": '@item()' } } },
+    { type: 'Compose', metadata: { "@variables('Unknown')": 0 } },
     { type: 'Compose', inputs: "@variables('It''s uncertain')" },
     { type: 'SetVariable', inputs: { name: "@parameters('name')" } },
     { type: 'Compose', inputs: "Text @{variables('unfinished')" },
@@ -690,6 +792,50 @@ test('normalizeScopeLock and toggleScopeLockPointers maintain a valid action ant
   assert.deepEqual([...locked], ['/actions/010_Scope_Other']);
 });
 
+test('scope locks and reachability ignore step annotations but retain payload and tracked references', () => {
+  const reference = "@outputs('Source')";
+  const annotations = {
+    description: reference,
+    metadata: { note: reference, dynamic: "@outputs(parameters('name'))" },
+  };
+  const analyzed = analyzeDefinition(
+    JSON.stringify({
+      $schema: 'test',
+      contentVersion: '1',
+      triggers: {
+        Manual: { type: 'Request', ...annotations },
+        WithInput: { type: 'Request', inputs: { metadata: reference } },
+      },
+      actions: {
+        Source: compose('value'),
+        Annotated: compose('literal', annotations),
+        Description: compose({ description: reference }),
+        Metadata: compose({ metadata: { note: reference } }),
+        Tracked: compose('literal', { trackedProperties: { description: reference } }),
+      },
+    }),
+  );
+  const origins = ['/actions/Source'];
+  const lock = describeScopeLock(analyzed, origins);
+  assert.deepEqual(lock.referencedOutputs[0].referencedBy, [
+    'Description',
+    'Metadata',
+    'Tracked',
+    'WithInput',
+  ]);
+  assert.equal(lock.uncertainReferences, false);
+  const report = analyzeReachability(analyzed, origins);
+  assert.deepEqual(
+    report.data.map((item) => item.name),
+    ['Description', 'Metadata', 'Tracked'],
+  );
+  assert.deepEqual(
+    report.unreachable.map((item) => item.name),
+    ['Annotated'],
+  );
+  assert.equal(report.hasDynamicReferences, false);
+});
+
 test('describeScopeLock extracts cross-boundary outputs, runAfter, shared variables, and dynamic uncertainty', () => {
   const makeFlow = (extraOutside = {}, extraInside = {}) =>
     analyzeDefinition(
@@ -887,6 +1033,42 @@ test('classifyActionBoundary and formatOperationLabel strictly reflect WDL types
     Stop: ['termination', 'Terminate'],
     Calc: ['internal', 'Compose'],
   });
+});
+
+test('analyzeReachability follows a long serial runAfter chain without data dependencies', () => {
+  const names = Array.from({ length: 12_000 }, (_, index) => `Step${index}`);
+  const actions = Object.fromEntries(
+    names.map((name, index) => [name, compose('plain', index ? after(names[index - 1]) : {})]),
+  );
+  const report = analyzeReachability(analyzeDefinition(text(actions)), ['/actions/Step0']);
+  assert.deepEqual(
+    report.controlOnly.map((item) => item.name),
+    names.slice(1),
+  );
+  assert.deepEqual(report.data, []);
+  assert.deepEqual(report.unreachable, []);
+});
+
+test('analyzeReachability reports reverse-ordered and cyclic readers once in document order', () => {
+  const analyzed = analyzeDefinition(
+    text({
+      End: compose("@outputs('Join')"),
+      Join: compose("@concat(outputs('Left'), outputs('Right'), outputs('End'))"),
+      Right: compose("@outputs('Source')"),
+      Left: compose("@outputs('source')"),
+      Source: compose("@variables('Count')"),
+      Unrelated: compose("@outputs('Unrelated')"),
+    }),
+  );
+  const report = analyzeReachability(analyzed, [], { seedVariables: ['COUNT'] });
+  assert.deepEqual(
+    report.data.map((item) => item.name),
+    ['End', 'Join', 'Right', 'Left', 'Source'],
+  );
+  assert.deepEqual(
+    report.unreachable.map((item) => item.name),
+    ['Unrelated'],
+  );
 });
 
 test('analyzeReachability separates data, controlOnly, and unreachable across branches, loops, and broken runAfter', () => {

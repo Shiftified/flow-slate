@@ -102,9 +102,11 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
       }
     }
   }
+  const triggerIds: string[] = [];
   for (const [name, value] of Object.entries(snapshot.definition.triggers)) {
     if (!isRecord(value)) continue;
     const id = jsonPointer(['triggers', name]);
+    triggerIds.push(id);
     nodes.push({
       id,
       name,
@@ -159,9 +161,7 @@ export function graphFromAnalysis(snapshot: AnalysisSnapshot): FlowGraph | null 
     }
     if (!names.length) {
       if (node.parent) addEdge(node.parent, node.id, 'entry');
-      else
-        for (const trigger of nodes.filter((candidate) => candidate.kind === 'trigger'))
-          addEdge(trigger.id, node.id, 'execution');
+      else for (const triggerId of triggerIds) addEdge(triggerId, node.id, 'execution');
     }
     for (const branch of branches.get(node.id) ?? []) addEdge(node.id, branch.id, 'entry');
   }
@@ -229,14 +229,19 @@ export function compareGraphs(before: FlowGraph, after: FlowGraph, pairs?: Actio
   const edges = new Map(before.edges.map((edge) => [edge.id, edge]));
   for (const node of after.nodes) {
     const previous = nodes.get(node.id);
+    let merged = node;
     // The union may still contain removed descendants. Retain a container
     // frame for aligned comparison, without changing either source graph.
-    nodes.set(
-      node.id,
-      previous?.kind === 'container' && node.kind !== 'container'
-        ? { ...node, kind: 'container' }
-        : node,
-    );
+    if (previous?.kind === 'container' && node.kind !== 'container')
+      merged = { ...node, kind: 'container' };
+    // An If branch nests inside the direct parent used by Scope, Foreach and Until.
+    // Keeping the deeper parent satisfies both sides of the comparison.
+    if (previous?.parent && previous.parent !== node.parent) {
+      const branch = nodes.get(previous.parent);
+      if (branch?.kind === 'branch' && branch.parent === node.parent)
+        merged = { ...merged, parent: branch.id };
+    }
+    nodes.set(node.id, merged);
   }
   for (const edge of after.edges) edges.set(edge.id, edge);
   const changes = [...nodeChanges.values(), ...edgeChanges.values()];

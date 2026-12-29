@@ -3555,36 +3555,59 @@ test('closing the import dialog abandons an import that is still reloading the l
   expect(await exported(page)).toBe(text);
 });
 
-test('editing the request exits rebase without accepting the live base for a normal patch', async ({
-  page,
-}) => {
-  await fixture(page);
-  const local = { ...initial, extra: { unknown: 'local' } };
-  await page.getByRole('button', { name: 'ローカルから読み込む…' }).click();
-  await page
-    .getByRole('dialog')
-    .locator('input[type="file"]')
-    .setInputFiles({
-      name: 'FlowSlate-Approval.json',
-      mimeType: 'application/json',
-      buffer: Buffer.from(JSON.stringify(local)),
-    });
-  const banner = page.locator('.editor-live-diff');
-  await banner.getByRole('button', { name: 'AIで統合（リベース）' }).click();
-  await page.getByRole('button', { name: '依頼を編集', exact: true }).click();
-  const reply = {
-    ...JSON.parse(answer),
-    baseSha256: createHash('sha256').update(JSON.stringify(local)).digest('hex'),
-  };
-  await page.evaluate((value) => {
-    window.testEditor.prompt = value;
-  }, JSON.stringify(reply));
-  await page.getByRole('button', { name: '回答を貼り付けて確認' }).click();
-  await page.getByRole('button', { name: 'エディターに適用' }).click();
-  expect(JSON.parse(await exported(page)).actions.After.inputs).toBe('changed');
-  await expect(banner).toBeVisible();
-  await expect(page.getByRole('button', { name: '変更をアップロード' })).toBeDisabled();
-});
+for (const action of ['editing the request', 'undoing a local edit', 'relocking after cancel']) {
+  test(`${action} exits rebase without accepting the live base for a normal patch`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    const local = { ...initial, extra: { unknown: 'local' } };
+    await page.getByRole('button', { name: 'ローカルから読み込む…' }).click();
+    await page
+      .getByRole('dialog')
+      .locator('input[type="file"]')
+      .setInputFiles({
+        name: 'FlowSlate-Approval.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(local)),
+      });
+    const banner = page.locator('.editor-live-diff');
+    if (action === 'undoing a local edit') {
+      await edit(page, JSON.stringify({ ...local, extra: { unknown: 'edited' } }));
+    }
+    await banner.getByRole('button', { name: 'AIで統合（リベース）' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.testEditor.prompt))
+      .toContain('REBASE / MERGE RULES');
+    if (action !== 'relocking after cancel') {
+      const button = action === 'editing the request' ? '依頼を編集' : '元に戻す';
+      await page.getByRole('button', { name: button, exact: true }).click();
+    }
+    const reply = {
+      ...JSON.parse(answer),
+      baseSha256: createHash('sha256').update(JSON.stringify(local)).digest('hex'),
+    };
+    await page.evaluate((value) => {
+      window.testEditor.prompt = value;
+    }, JSON.stringify(reply));
+    await page.getByRole('button', { name: '回答を貼り付けて確認' }).click();
+    if (action === 'relocking after cancel') {
+      await page.locator('dialog.patch-review').getByRole('button', { name: 'キャンセル' }).click();
+      await page.getByRole('button', { name: 'アクション一覧', exact: true }).click();
+      const outline = page.locator('.editor-assistance.editor-outline:visible');
+      await outline.getByRole('button', { name: '編集スコープを選択' }).click();
+      await outline.getByRole('button', { name: 'Before', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: '回答を貼り付けて確認' }).click();
+      await expect(step(page, 3).locator('.handoff-error code')).toHaveText('/actions/After');
+      await expect(page.getByRole('button', { name: '変更をアップロード' })).toBeDisabled();
+      return;
+    }
+    await page.getByRole('button', { name: 'エディターに適用' }).click();
+    expect(JSON.parse(await exported(page)).actions.After.inputs).toBe('changed');
+    await expect(banner).toBeVisible();
+    await expect(page.getByRole('button', { name: '変更をアップロード' })).toBeDisabled();
+  });
+}
 
 test('REMOTE_DRIFT rebase handoff reloads live THEIRS into Original, keeps OURS in Modified, and enables upload after PatchReview merge', async ({
   page,
@@ -3969,6 +3992,8 @@ test('optional scope locking and on-demand static reachability preserve full JSO
   ).toHaveAttribute('aria-pressed', 'true');
   await closeGraph();
   await expect(scopeBanner).toBeVisible();
+
+  await expect(page.getByRole('button', { name: '変更内容をもう一度確認' })).toHaveCount(0);
 
   const inScopeReply = JSON.stringify({
     baseSha256: scopedHash,

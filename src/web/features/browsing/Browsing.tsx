@@ -475,7 +475,7 @@ export function Browsing({ account }: { account: Account }) {
             >
               <option value="automatic">
                 {t('browse.automatic')}:{' '}
-                {t(result.ownership === 'owned' ? 'browse.mine' : 'browse.allVisible')}
+                {t(result.facets.ownership.owned ? 'browse.mine' : 'browse.allVisible')}
               </option>
               <option value="owned">
                 {t('browse.mine')} ({loaded ? number(result.facets.ownership.owned) : '—'})

@@ -91,6 +91,17 @@ test('chat text accepts one complete envelope, never a choice between different 
     code: 'PATCH_AMBIGUOUS',
   });
   const second = JSON.stringify({ ...first, summary: 'Alternative', patch: [] });
+  for (const prose of [
+    'Replaced "[" with "(".',
+    'Replaced "{" with "(".',
+    'Removed "[".',
+    'Use "{" instead.',
+    'The key is "["',
+    'Use "[" or "{" here.',
+  ]) {
+    assert.throws(() => parseAnswer(`${body}\n${prose}\n${second}`), { code: 'PATCH_AMBIGUOUS' });
+    assert.deepEqual(parseAnswer(`${prose}\n${body}`), first);
+  }
   assert.throws(
     () => parseAnswer(`${body}\nNotes [\n${fence(body, 'json')}\n${fence(second, 'json')}`),
     (error) => {
@@ -112,6 +123,11 @@ test('chat text accepts one complete envelope, never a choice between different 
     `[${body}]`,
     `[${body}`,
     `{"example": ${body}`,
+    `"["example", ${body}]`,
+    `"[${JSON.stringify('a"b')}, ${body}]`,
+    `"{"example": ${body}`,
+    `["[", ${body}`,
+    `{"{": ${body}`,
     `[1, ${body}`,
     `[-1, ${body}`,
     `[null, ${body}`,
@@ -137,6 +153,8 @@ test('operation comments are metadata but a comment inside a value remains defin
 test('empty answers remain recoverable and code fences contain arbitrary backtick content', () => {
   assert.equal(envelope([]).patch.length, 0);
   assert.ok(fence('```literal````').startsWith('`````text'));
+  const large = '`x'.repeat(150_000);
+  assert.equal(fence(large), `\`\`\`\`text\n${large}\n\`\`\`\``);
   assert.equal(structurallyEqual({ a: 1, b: [2] }, { b: [2], a: 1 }), true);
   assert.equal(structurallyEqual({ a: [1, 2] }, { a: [2, 1] }), false);
 });

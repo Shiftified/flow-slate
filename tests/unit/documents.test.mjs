@@ -85,6 +85,10 @@ function fixture(mode = 'success', componentstate = 0, persist = () => {}) {
         return Response.json({ error: { code: 'InvalidTemplate' } }, { status: 400 });
       }
       if (mode instanceof Response) return mode;
+      if (mode === 'rejectDrift') {
+        row['@odata.etag'] = 'W/"2"';
+        return new Response(null, { status: 412 });
+      }
       if (mode !== 'reject' && mode !== 'lostUnchanged') {
         const saved = JSON.parse(JSON.parse(options.body).clientdata);
         persist(saved.properties.definition);
@@ -287,6 +291,40 @@ test('a previously stored supplement cannot verify a rejected or unchanged lost 
     assert.equal(f.writes.length, 1);
   }
 });
+
+test('a 412 and a new ETag cannot verify a previously stored supplement', async () => {
+  const f = fixture('rejectDrift');
+  const client = structuredClone(f.oldClient);
+  client.properties.definition = structuredClone(scheduled);
+  supplement(client.properties.definition);
+  f.change({ clientdata: JSON.stringify(client) });
+  const doc = await f.service.load(owner, tenant, id);
+  const text = JSON.stringify(scheduled);
+  assert.equal((await f.service.upload(owner, doc.sessionId, text)).outcome, 'conflict');
+  assert.equal((await f.service.reconcile(owner, doc.sessionId, text)).outcome, 'conflict');
+  assert.equal(f.writes.length, 1);
+});
+
+for (const [label, stored] of [
+  ['submitted', JSON.parse(next)],
+  ['original', definition],
+]) {
+  test(`changed connectionReferences conflict even with the ${label} definition`, async () => {
+    const f = fixture('unknown');
+    const doc = await f.service.load(owner, tenant, id);
+    assert.equal((await f.service.upload(owner, doc.sessionId, next)).outcome, 'unknown');
+    const client = structuredClone(f.oldClient);
+    client.properties.definition = stored;
+    client.properties.connectionReferences.shared.connectionName = 'another-binding';
+    f.change({ clientdata: JSON.stringify(client), '@odata.etag': 'W/"1"' });
+    f.recover();
+    assert.deepEqual(await f.service.reconcile(owner, doc.sessionId, next), {
+      outcome: 'conflict',
+      document: null,
+    });
+    assert.equal(f.writes.length, 1);
+  });
+}
 
 test('service supplement never masks meaningful read-back differences', async () => {
   const changedSchedule = { ...schedule, interval: 2 };
