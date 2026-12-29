@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-import { cpus } from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cpus, tmpdir } from 'node:os';
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-const source = 'src/web/features/browsing/query.ts';
+const entry = 'src/web/features/browsing/query.js';
 const baseline = process.argv[2];
 if (!baseline || process.argv.length !== 3)
   throw new Error('Usage: npm run benchmark:browsing -- <baseline-commit>');
@@ -13,17 +15,33 @@ const revision = execFileSync('git', ['rev-parse', '--verify', `${baseline}^{com
   encoding: 'utf8',
   shell: false,
 }).trim();
-async function load(text) {
-  const { outputText } = ts.transpileModule(text, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-  });
-  return (await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`))
-    .evaluateFlows;
+async function load(readSource) {
+  const root = await mkdtemp(path.join(tmpdir(), 'flowslate-browsing-'));
+  try {
+    await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+    const modules = new Set([entry]);
+    for (const file of modules) {
+      const text = await readSource(file.replace(/\.js$/, '.ts'));
+      const { outputText } = ts.transpileModule(text, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+      });
+      for (const { fileName } of ts.preProcessFile(outputText).importedFiles) {
+        if (fileName.startsWith('.'))
+          modules.add(path.posix.resolve('/', path.posix.dirname(file), fileName).slice(1));
+      }
+      const target = path.join(root, file);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, outputText);
+    }
+    return (await import(pathToFileURL(path.join(root, entry)))).evaluateFlows;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
-const before = await load(
+const before = await load((source) =>
   execFileSync('git', ['show', `${revision}:${source}`], { encoding: 'utf8', shell: false }),
 );
-const after = await load(await readFile(source, 'utf8'));
+const after = await load((source) => readFile(source, 'utf8'));
 const query = {
   search: '',
   ownership: 'all',

@@ -197,17 +197,16 @@ export async function listFlowRp(reader: Reader, context: AuthContext, environme
       throw new AppError('INVENTORY_INVALID', 502, { source: 'flow-rp', reason: 'duplicate-id' });
     if (!prior) {
       known.set(row.name, { ...row, fromSharedList: true });
-    } else if (
-      !hasSharingType(prior.properties.sharingType) &&
-      typeof row.properties.sharingType === 'string' &&
-      hasSharingType(row.properties.sharingType)
-    ) {
-      // Preserve evidence that the regular projection omitted, without using
-      // the filtered list's ownership fields to grant additional permissions.
-      known.set(row.name, {
-        ...prior,
-        properties: { ...prior.properties, sharingType: row.properties.sharingType },
-      });
+      continue;
+    }
+    for (const key of ['sharingType', 'sharedUserType'] as const) {
+      const value = row.properties[key];
+      if (
+        !hasSharingType(prior.properties[key]) &&
+        typeof value === 'string' &&
+        hasSharingType(value)
+      )
+        prior.properties[key] = value;
     }
   }
   return [...known.values()];

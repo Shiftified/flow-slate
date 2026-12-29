@@ -1204,6 +1204,8 @@ test('independent facets preserve explicit choice and recover from failed metada
   release();
   await expect(page.getByRole('combobox', { name: 'ソリューション', exact: true })).toBeEnabled();
   await expect(ownership).toHaveValue('all');
+  const automatic = ownership.locator('option[value="automatic"]');
+  await expect(automatic).toHaveText('自動: 自分が所有');
   expect(await page.evaluate(() => location.hash)).toContain('ownership=all');
   const solution = page.getByRole('combobox', { name: 'ソリューション', exact: true });
   await expect(
@@ -1216,6 +1218,7 @@ test('independent facets preserve explicit choice and recover from failed metada
   await ownership.selectOption('owned');
   await expect(rowLink(page, /^Review 10(?:\s|$)/)).toHaveCount(0);
   await expect(ownership).toHaveValue('owned');
+  await expect(automatic).toHaveText('自動: 表示可能なすべて');
   await ownership.selectOption('all');
   await expect(rowLink(page, /^Review 10(?:\s|$)/)).toBeVisible();
   await page.getByRole('combobox', { name: '並べ替え', exact: true }).selectOption('name-desc');

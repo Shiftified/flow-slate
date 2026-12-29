@@ -393,6 +393,32 @@ test('actual pinned ELK preserves nested equal-height branches, long titles and 
   assert.ok(compact.boxes.get('/actions/Scope').height < layout.boxes.get('/actions/Scope').height);
 });
 
+for (const [from, to] of [
+  ['If', 'Scope'],
+  ['Scope', 'If'],
+]) {
+  test(`union layout keeps shared actions inside both parents when ${from} becomes ${to}`, async () => {
+    const Read = { type: 'Compose', inputs: 'x' };
+    const Save = { type: 'Compose', runAfter: { Read: ['Succeeded'] } };
+    const graph = (type) =>
+      graphOf({
+        ...definition(),
+        actions: { Work: { type, actions: type === 'If' ? { Read, Save } : { Read } } },
+      });
+    const before = graph(from);
+    const after = graph(to);
+    const { union, nodeChanges } = compareGraphs(before, after);
+    const layout = await place(union);
+    verifyGeometry(before, layout);
+    verifyGeometry(after, layout);
+    assert.equal(nodeChanges.get('/actions/Work/actions/Read'), 'modified');
+    assert.equal(
+      nodeChanges.get('/actions/Work/actions/Save'),
+      from === 'If' ? 'removed' : 'added',
+    );
+  });
+}
+
 test('one union geometry accommodates removed children when a container becomes a leaf', async () => {
   const original = definition();
   const changed = structuredClone(original);

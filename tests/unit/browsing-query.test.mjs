@@ -73,8 +73,19 @@ test('automatic ownership falls back under the current view and rebounds without
     metadata: metadata([membership(1, 1), membership(2, 2)]),
     isFavorite: (item) => item.id === shared.id,
   };
-  assert.equal(evaluateFlows(flows, query, options).ownership, 'owned');
-  assert.deepEqual(ids(evaluateFlows(flows, query, options)), [owned.id]);
+  const initial = evaluateFlows(flows, query, options);
+  assert.equal(initial.ownership, 'owned');
+  assert.deepEqual(ids(initial), [owned.id]);
+  assert.deepEqual(
+    [
+      initial.facets.state.draft,
+      initial.facets.solutions.find(({ value }) => value === solutionId(2)).count,
+      initial.facets.favorites,
+    ],
+    [1, 1, 1],
+  );
+  assert.equal(evaluate(flows, { state: 'draft' }, options).facets.state.all, 1);
+  assert.equal(evaluate(flows, { solution: solutionId(2) }, options).facets.solutions[0].count, 1);
   for (const fields of [
     { search: 'shared' },
     { state: 'draft' },
@@ -140,13 +151,20 @@ test('pending identity is unknown rather than zero; only direct ownership qualif
     'flow-4',
     'flow-2',
   ]);
-  const missingOwner = flow(5, { name: 'Missing owner identity', ownerId: ' ', owned: null });
+  const missingOwner = flow(5, {
+    name: 'Missing owner identity',
+    ownerId: ' ',
+    owned: null,
+    state: 'draft',
+  });
   const incomplete = [...rows, missingOwner];
   // WhoAmI alone cannot classify a row whose owner identity was not returned.
   const partial = evaluate(incomplete);
   assert.equal(partial.ownershipKnown, false);
   assert.equal(partial.ownership, 'all');
   assert.deepEqual(partial.facets.ownership, { owned: null, all: 5 });
+  assert.equal(partial.facets.state.active, 2);
+  assert.equal(evaluate(incomplete, { state: 'active' }).facets.state.all, 5);
   assert.ok(partial.visible.includes(missingOwner));
   const partialExplicit = evaluate(incomplete, { ownership: 'owned' });
   assert.equal(partialExplicit.ownership, 'owned');

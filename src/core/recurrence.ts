@@ -193,21 +193,17 @@ export function planRecurrence(analysis: Analysis, name: string, form: Recurrenc
     if (key !== 'schedule' && !structurallyEqual(form[key], item.form[key]))
       return { ok: false as const, error: 'unsupportedSchedule' as const };
   }
-  const timeZoneChanged = form.timeZone !== item.form.timeZone;
+  const timeZone = form.timeZone.trim();
+  const timeZoneChanged = timeZone !== item.form.timeZone.trim();
   const startChanged = form.startTime !== item.form.startTime;
-  if (
-    timeZoneChanged &&
-    form.timeZone.trim() &&
-    !WINDOWS_TIME_ZONE_IDS.some((id) => id === form.timeZone.trim())
-  )
+  if (timeZoneChanged && timeZone && !WINDOWS_TIME_ZONE_IDS.some((id) => id === timeZone))
     return { ok: false as const, error: 'invalidTimeZone' as const };
-  if (timeZoneChanged)
-    change(changes, 'timeZone', item.value.timeZone, form.timeZone.trim() || undefined);
+  if (timeZoneChanged) change(changes, 'timeZone', item.value.timeZone, timeZone || undefined);
   if (startChanged || (timeZoneChanged && readRecurrenceStart(item.value.startTime))) {
     const start = writeRecurrenceStart(
       form.startTime,
       item.value.startTime,
-      !form.timeZone.trim() ? 'none' : timeZoneChanged ? 'new' : 'kept',
+      !timeZone ? 'none' : timeZoneChanged ? 'new' : 'kept',
     );
     if (start === null) return { ok: false as const, error: 'invalidStart' as const };
     change(changes, 'startTime', item.value.startTime, start || undefined);

@@ -276,17 +276,26 @@ test('ambiguous relationship keys never select the first provider row as a bindi
 
 test('shared owner inventory adds co-owned flows and preserves regular records on overlap', async () => {
   const personal = { name: workflow, properties: { displayName: 'Personal', userType: 'Owner' } };
+  const overlap = {
+    name: '55555555-5555-5555-5555-555555555555',
+    properties: { displayName: 'Regular', sharedUserType: ' ' },
+  };
   const shared = {
     name: unique,
     properties: { displayName: 'Co-owned', userType: 'Owner', sharingType: 'Coauthor' },
   };
   const { inventory } = fixture((body, url) => {
     if (url.hostname !== 'api.flow.microsoft.com') return body;
-    if (url.searchParams.get('$filter') !== sharedOwnerFilter) return { value: [personal] };
+    if (url.searchParams.get('$filter') !== sharedOwnerFilter)
+      return { value: [personal, overlap] };
     return {
       value: [
         shared,
         { ...personal, properties: { ...personal.properties, displayName: 'Duplicate' } },
+        {
+          name: overlap.name,
+          properties: { displayName: 'Filtered', userType: 'Owner', sharedUserType: 'Owner' },
+        },
         { ...rp, properties: { ...rp.properties, userType: 'Owner' } },
         {
           name: tenant,
@@ -314,6 +323,13 @@ test('shared owner inventory adds co-owned flows and preserves regular records o
         owned: true,
         shared: false,
         flowRpId: workflow,
+      },
+      {
+        id: `flowrp~${overlap.name}`,
+        name: 'Regular',
+        owned: null,
+        shared: true,
+        flowRpId: overlap.name,
       },
       { id: `flowrp~${unique}`, name: 'Co-owned', owned: true, shared: true, flowRpId: unique },
     ],

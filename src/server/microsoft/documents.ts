@@ -519,16 +519,20 @@ export function createDocuments({
     } catch {
       return unconfirmed(item, text);
     }
-    const stored = current.clientData.properties.definition;
-    const isBase = (base: Remote | null) =>
-      base?.etag === current.etag &&
+    const { definition: stored, connectionReferences } = current.clientData.properties;
+    const sameReferences = (base: Remote) =>
+      structurallyEqual(base.clientData.properties.connectionReferences, connectionReferences);
+    const sameDefinition = (base: Remote) =>
       structurallyEqual(base.clientData.properties.definition, stored);
+    const isBase = (base: Remote | null) =>
+      base?.etag === current.etag && sameReferences(base) && sameDefinition(base);
     const landed = (sent: string, base: Remote | null) => {
+      if (!base || !sameReferences(base)) return null;
       const submitted = readDefinition(sent);
       if (!submitted.ok) return null;
       const match = compareReadBackDefinition(submitted.definition, stored);
       // A supplement that was already stored before the write proves nothing.
-      return match === 'exact' || (match === 'service-supplemented' && !isBase(base))
+      return match === 'exact' || (match === 'service-supplemented' && !sameDefinition(base))
         ? match
         : null;
     };

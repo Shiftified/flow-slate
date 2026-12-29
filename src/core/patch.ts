@@ -83,6 +83,15 @@ function* scanAnswers(text: string) {
       else if (ch === '"') quoted = false;
     } else if (depth && ch === '"') quoted = true;
     else if (ch === '{' || ch === '[') {
+      // A quoted bracket in prose can also start a wrapper like "["example", ...].
+      // Keep the wrapper if the string continues with an escape or a JSON delimiter.
+      if (
+        !depth &&
+        text[i - 1] === '"' &&
+        text[i + 1] === '"' &&
+        !/^"[^"\\\r\n]*(?:\\|"\s*[:,\]}])/.test(text.slice(i + 1))
+      )
+        continue;
       if (depth++ === 0) start = i;
     } else if (depth && (ch === '}' || ch === ']') && --depth === 0) {
       const body = text.slice(start, i + 1);
@@ -264,8 +273,8 @@ export function applyAnswer(
 }
 
 export function fence(text: string, language = 'text'): string {
-  const delimiter = '`'.repeat(
-    Math.max(4, ...Array.from(text.matchAll(/`+/g), (m) => m[0].length + 1)),
-  );
+  let length = 4;
+  for (const match of text.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+  const delimiter = '`'.repeat(length);
   return `${delimiter}${language}\n${text}\n${delimiter}`;
 }
